@@ -163,6 +163,26 @@ async function main() {
     });
     record(true, "start innings 1");
 
+    const noBall = await request("POST", `/matches/${matchId}/ball`, {
+      token,
+      expectedStatus: 201,
+      body: {
+        runsOffBat: 1,
+        extras: { type: "NOBALL", base: 1, runs: 0 },
+      },
+    });
+    const noBallState = noBall.json.data.match.currentState;
+    assert(noBallState.balls === 0, "no-ball should not increase legal ball count");
+    assert(
+      Number(noBallState.nonStrikerStats?.runs || 0) === 1,
+      "no-ball run off bat should be added to batter",
+    );
+    assert(
+      Number(noBallState.nonStrikerStats?.balls || 0) === 1,
+      "no-ball should count as batter ball faced",
+    );
+    record(true, "no-ball counts batter run and ball faced");
+
     for (let i = 0; i < 6; i += 1) {
       await request("POST", `/matches/${matchId}/ball`, {
         token,
@@ -192,7 +212,7 @@ async function main() {
       token,
       expectedStatus: 201,
       body: {
-        runsOffBat: 1,
+        runsOffBat: 3,
         extras: { type: "NONE", base: 0, runs: 0 },
       },
     });

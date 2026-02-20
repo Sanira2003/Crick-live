@@ -12,6 +12,7 @@ import {
   createMatch,
   createTeam,
   deleteTournamentAsScorer,
+  deleteTournamentTeam,
   deleteTournamentMatch,
   setToss,
   startInnings,
@@ -478,8 +479,6 @@ export default function ScorerTournamentPage() {
       });
       toast.success("Match created");
       await refreshDashboard();
-      setMatchFilter("readyToStart");
-      updateTab("matches");
     } catch (requestError) {
       toast.error(requestError instanceof Error ? requestError.message : "Failed to create match");
     } finally {
@@ -596,6 +595,26 @@ export default function ScorerTournamentPage() {
       await refreshDashboard();
     } catch (requestError) {
       toast.error(requestError instanceof Error ? requestError.message : "Failed to start innings");
+    } finally {
+      toast.dismiss(loading);
+    }
+  }
+
+  async function handleDeleteTeam(team: Team) {
+    const confirmed = await confirmWithToast({
+      message: `Delete team ${team.name}?`,
+      confirmText: "Delete",
+      cancelText: "Cancel",
+    });
+    if (!confirmed) return;
+
+    const loading = toast.loading("Deleting team...");
+    try {
+      await deleteTournamentTeam(tournamentId, String(team._id));
+      toast.success("Team deleted");
+      await refreshDashboard();
+    } catch (requestError) {
+      toast.error(requestError instanceof Error ? requestError.message : "Failed to delete team");
     } finally {
       toast.dismiss(loading);
     }
@@ -792,6 +811,10 @@ export default function ScorerTournamentPage() {
                       <button className="btn btn-primary" onClick={() => handleSetToss(match)}>
                         Do Toss
                       </button>
+                      <button className="btn btn-danger" onClick={() => handleDeleteMatch(match)}>
+                        <Trash2 className="h-4 w-4" />
+                        Delete Match
+                      </button>
                     </div>
                   </div>
                 ))}
@@ -891,6 +914,10 @@ export default function ScorerTournamentPage() {
                           </div>
                           <button className="btn btn-primary mt-2" onClick={() => handleStartInnings(match)}>
                             Start Innings
+                          </button>
+                          <button className="btn btn-danger mt-2" onClick={() => handleDeleteMatch(match)}>
+                            <Trash2 className="h-4 w-4" />
+                            Delete Match
                           </button>
                         </>
                       );
@@ -1033,32 +1060,38 @@ export default function ScorerTournamentPage() {
                 <article className="glass-card" key={teamId}>
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="text-lg font-semibold">{team.name}</h3>
-                    {editingTeamId === teamId ? (
-                      <button
-                        className="btn btn-secondary"
-                        onClick={() => {
-                          setEditingTeamId(null);
-                          setEditingPlayersDraft([]);
-                        }}
-                      >
-                        Cancel
+                    <div className="flex flex-wrap gap-2">
+                      {editingTeamId === teamId ? (
+                        <button
+                          className="btn btn-secondary"
+                          onClick={() => {
+                            setEditingTeamId(null);
+                            setEditingPlayersDraft([]);
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      ) : (
+                        <button
+                          className="btn btn-secondary"
+                          onClick={() => {
+                            setEditingTeamId(teamId);
+                            setEditingPlayersDraft(
+                              team.players.map((player) => ({
+                                name: player.name,
+                                gender: player.gender || "M",
+                              })),
+                            );
+                          }}
+                        >
+                          Edit Players
+                        </button>
+                      )}
+                      <button className="btn btn-danger" onClick={() => handleDeleteTeam(team)}>
+                        <Trash2 className="h-4 w-4" />
+                        Delete Team
                       </button>
-                    ) : (
-                      <button
-                        className="btn btn-secondary"
-                        onClick={() => {
-                          setEditingTeamId(teamId);
-                          setEditingPlayersDraft(
-                            team.players.map((player) => ({
-                              name: player.name,
-                              gender: player.gender || "M",
-                            })),
-                          );
-                        }}
-                      >
-                        Edit Players
-                      </button>
-                    )}
+                    </div>
                   </div>
 
                   <p className="subtle mt-1">{team.players.length} players</p>
@@ -1330,7 +1363,7 @@ export default function ScorerTournamentPage() {
                     {match.status === "UPCOMING" ? (
                       <button className="btn btn-danger" onClick={() => handleDeleteMatch(match)}>
                         <Trash2 className="h-4 w-4" />
-                        Delete
+                        Delete Match
                       </button>
                     ) : null}
                   </div>

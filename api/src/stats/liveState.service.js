@@ -8,6 +8,11 @@ function toRate(numerator, denominator) {
   return numerator / denominator;
 }
 
+function isBatterBallFaced(record) {
+  const extrasType = String(record?.extras?.type || "NONE");
+  return extrasType !== "WIDE";
+}
+
 function oversTextFromBalls(legalBalls, ballsPerOver) {
   const bpo = toNumber(ballsPerOver) || 6;
   const balls = toNumber(legalBalls);
@@ -83,7 +88,7 @@ export function computeLiveStateMetrics({ match, state, records }) {
     if (strikerId) {
       const batter = batterMap.get(strikerId) || buildEmptyBatter(strikerId);
       batter.runs += batterRuns;
-      if (record.legal) batter.balls += 1;
+      if (isBatterBallFaced(record)) batter.balls += 1;
       if (batterRuns === 4) batter.fours += 1;
       if (batterRuns === 6) batter.sixes += 1;
       batterMap.set(strikerId, batter);

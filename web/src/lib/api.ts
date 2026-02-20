@@ -221,6 +221,16 @@ export function updateTeam(
   });
 }
 
+export function deleteTournamentTeam(tournamentId: string, teamId: string) {
+  return request<{
+    deleted: boolean;
+    teamDeletedCount: number;
+  }>(`/tournaments/${tournamentId}/teams/${teamId}`, {
+    method: "DELETE",
+    auth: true,
+  });
+}
+
 export function getTournamentMatches(tournamentId: string) {
   return request<Match[]>(`/tournaments/${tournamentId}/matches`, { auth: false });
 }

@@ -126,6 +126,7 @@ export function computeMatchPlayerStats(deliveries: DeliveryRecord[], ballsPerOv
     const overthrowRuns = asNumber(delivery.overthrowRuns);
     const extrasBase = asNumber(delivery.extras?.base);
     const extrasRuns = asNumber(delivery.extras?.runs);
+    const extrasType = String(delivery.extras?.type || "NONE");
     const totalRuns = runsOffBat + overthrowRuns + extrasBase + extrasRuns;
     const batterRuns = runsOffBat + overthrowRuns;
 
@@ -142,7 +143,7 @@ export function computeMatchPlayerStats(deliveries: DeliveryRecord[], ballsPerOv
           strikeRate: 0,
         };
       row.runs += batterRuns;
-      if (delivery.legal) row.balls += 1;
+      if (extrasType !== "WIDE") row.balls += 1;
       if (batterRuns === 4) row.fours += 1;
       if (batterRuns === 6) row.sixes += 1;
       batterMap.set(strikerId, row);

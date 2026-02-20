@@ -4,7 +4,8 @@ import {
   updateTeamPlayers,
 } from "../repos/teams.repo.js";
 import { emitTournamentUpdated } from "../socket.js";
-import { normalizeGender } from "../utils/girlsOver.js";
+import { getDb } from "../db.js";
+import { ObjectId } from "mongodb";
 
 function validatePlayersPayload(players) {
   if (!Array.isArray(players)) {
@@ -98,4 +99,60 @@ export async function patchTeam(req, res) {
   });
   emitTournamentUpdated(tournamentId, { changed: "teamUpdated" });
   return res.json({ ok: true, data: updated });
+}
+
+export async function deleteTeam(req, res) {
+  const { tournamentId, teamId } = req.params;
+
+  if (!ObjectId.isValid(tournamentId)) {
+    return res.status(400).json({ ok: false, message: "Invalid tournamentId" });
+  }
+  if (!ObjectId.isValid(teamId)) {
+    return res.status(400).json({ ok: false, message: "Invalid teamId" });
+  }
+
+  const db = await getDb();
+  const tid = new ObjectId(tournamentId);
+  const teamObjectId = new ObjectId(teamId);
+
+  const team = await db.collection("teams").findOne({
+    _id: teamObjectId,
+    tournamentId: tid,
+    isDeleted: { $ne: true },
+  });
+  if (!team) {
+    return res.status(404).json({ ok: false, message: "Team not found" });
+  }
+
+  const relatedMatch = await db.collection("matches").findOne({
+    tournamentId: tid,
+    $or: [{ teamAId: teamObjectId }, { teamBId: teamObjectId }],
+  });
+  if (relatedMatch) {
+    return res.status(400).json({
+      ok: false,
+      message: "Delete this team's matches first",
+    });
+  }
+
+  const deleteResult = await db.collection("teams").updateOne(
+    { _id: teamObjectId, tournamentId: tid, isDeleted: { $ne: true } },
+    { $set: { isDeleted: true, deletedAt: new Date(), updatedAt: new Date() } },
+  );
+  if (deleteResult.modifiedCount !== 1) {
+    return res.status(500).json({ ok: false, message: "Failed to delete team" });
+  }
+
+  emitTournamentUpdated(tournamentId, {
+    changed: "teamDeleted",
+    teamId: String(teamId),
+  });
+
+  return res.json({
+    ok: true,
+    data: {
+      deleted: true,
+      teamDeletedCount: deleteResult.modifiedCount || 0,
+    },
+  });
 }

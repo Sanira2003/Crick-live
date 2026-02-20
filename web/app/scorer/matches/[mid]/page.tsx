@@ -741,47 +741,6 @@ export default function ScorerMatchPage() {
             </div>
           </section>
 
-          <section className="mt-4 grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-            <article className="glass-card">
-              <p className="subtle">Striker</p>
-              <p className="mt-2 text-lg font-semibold">{playerName(teams, currentState.strikerId)}</p>
-              <p className="subtle">
-                {currentState.strikerStats
-                  ? `${currentState.strikerStats.runs} (${currentState.strikerStats.balls}) | 4s ${currentState.strikerStats.fours} | 6s ${currentState.strikerStats.sixes}`
-                  : "-"}
-              </p>
-            </article>
-            <article className="glass-card">
-              <p className="subtle">Non-striker</p>
-              <p className="mt-2 text-lg font-semibold">
-                {currentState.nonStrikerId ? playerName(teams, currentState.nonStrikerId) : "None"}
-              </p>
-              <p className="subtle">
-                {currentState.nonStrikerStats
-                  ? `${currentState.nonStrikerStats.runs} (${currentState.nonStrikerStats.balls}) | 4s ${currentState.nonStrikerStats.fours} | 6s ${currentState.nonStrikerStats.sixes}`
-                  : "-"}
-              </p>
-            </article>
-            <article className="glass-card">
-              <p className="subtle">Current Bowler</p>
-              <p className="mt-2 text-lg font-semibold">{playerName(teams, currentState.bowlerId)}</p>
-            </article>
-            <article className="glass-card">
-              <p className="subtle">Overs</p>
-              <p className="mt-2 text-lg font-semibold">{bowlerFigure.overs}</p>
-            </article>
-            <article className="glass-card">
-              <p className="subtle">Runs / Wickets</p>
-              <p className="mt-2 text-lg font-semibold">
-                {bowlerFigure.runsConceded} / {bowlerFigure.wickets}
-              </p>
-            </article>
-            <article className="glass-card">
-              <p className="subtle">Economy</p>
-              <p className="mt-2 text-lg font-semibold">{bowlerFigure.economy.toFixed(2)}</p>
-            </article>
-          </section>
-
           {currentState.awaiting ? (
             <section className="mt-4 glass-card">
               <h3 className="font-semibold">Set Batter</h3>
@@ -807,10 +766,10 @@ export default function ScorerMatchPage() {
 
           {match?.status !== "COMPLETED" ? (
             <>
-              <section className="mt-4 grid gap-4 lg:grid-cols-2">
-                <article className="glass-card">
-                  <h3 className="font-semibold">Runs</h3>
-                  <div className="mt-3 grid grid-cols-3 gap-2">
+              <section className="mt-3 grid gap-3 lg:grid-cols-2">
+                <article className="glass-card p-3">
+                  <h3 className="text-sm font-semibold">Runs</h3>
+                  <div className="mt-2 grid grid-cols-4 gap-1.5">
                     {RUN_BUTTONS.map((value) => (
                       <button
                         key={value}
@@ -824,9 +783,9 @@ export default function ScorerMatchPage() {
                   </div>
                 </article>
 
-                <article className="glass-card">
-                  <h3 className="font-semibold">Wide</h3>
-                  <div className="mt-3 grid grid-cols-3 gap-2">
+                <article className="glass-card p-3">
+                  <h3 className="text-sm font-semibold">Wide</h3>
+                  <div className="mt-2 grid grid-cols-3 gap-1.5">
                     {WIDE_BUTTONS.map((value) => (
                       <button
                         key={value}
@@ -840,9 +799,9 @@ export default function ScorerMatchPage() {
                   </div>
                 </article>
 
-                <article className="glass-card">
-                  <h3 className="font-semibold">No Ball</h3>
-                  <div className="mt-3 grid grid-cols-3 gap-2">
+                <article className="glass-card p-3">
+                  <h3 className="text-sm font-semibold">No Ball</h3>
+                  <div className="mt-2 grid grid-cols-3 gap-1.5">
                     {NOBALL_BUTTONS.map((value) => (
                       <button
                         key={value}
@@ -856,9 +815,9 @@ export default function ScorerMatchPage() {
                   </div>
                 </article>
 
-                <article className="glass-card">
-                  <h3 className="font-semibold">Byes</h3>
-                  <div className="mt-3 grid grid-cols-4 gap-2">
+                <article className="glass-card p-3">
+                  <h3 className="text-sm font-semibold">Byes</h3>
+                  <div className="mt-2 grid grid-cols-4 gap-1.5">
                     {BYE_BUTTONS.map((value) => (
                       <button
                         key={`bye-${value}`}
@@ -870,8 +829,8 @@ export default function ScorerMatchPage() {
                       </button>
                     ))}
                   </div>
-                  <h3 className="mt-4 font-semibold">Leg Byes</h3>
-                  <div className="mt-3 grid grid-cols-4 gap-2">
+                  <h3 className="mt-3 text-sm font-semibold">Leg Byes</h3>
+                  <div className="mt-2 grid grid-cols-4 gap-1.5">
                     {BYE_BUTTONS.map((value) => (
                       <button
                         key={`lb-${value}`}
@@ -886,19 +845,19 @@ export default function ScorerMatchPage() {
                 </article>
               </section>
 
-              <section className="mt-4 glass-card">
-                <h3 className="font-semibold">Wickets</h3>
+              <section className="mt-3 glass-card p-3">
+                <h3 className="text-sm font-semibold">Wickets</h3>
                 <div className="mt-3 flex flex-wrap gap-2">
-                  <button className="btn btn-danger" disabled={scoringDisabled} onClick={() => scoreWicket("BOWLED")}>
+                  <button className="score-btn btn-danger" disabled={scoringDisabled} onClick={() => scoreWicket("BOWLED")}>
                     BOWLED
                   </button>
-                  <button className="btn btn-danger" disabled={scoringDisabled} onClick={() => scoreWicket("CAUGHT")}>
+                  <button className="score-btn btn-danger" disabled={scoringDisabled} onClick={() => scoreWicket("CAUGHT")}>
                     CAUGHT
                   </button>
-                  <button className="btn btn-danger" disabled={scoringDisabled} onClick={() => scoreWicket("STUMPED")}>
+                  <button className="score-btn btn-danger" disabled={scoringDisabled} onClick={() => scoreWicket("STUMPED")}>
                     STUMPED
                   </button>
-                  <button className="btn btn-danger" disabled={scoringDisabled} onClick={() => scoreWicket("RUNOUT")}>
+                  <button className="score-btn btn-danger" disabled={scoringDisabled} onClick={() => scoreWicket("RUNOUT")}>
                     RUNOUT
                   </button>
                 </div>

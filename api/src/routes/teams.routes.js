@@ -3,6 +3,7 @@ import {
   getTeams,
   postTeam,
   patchTeam,
+  deleteTeam,
 } from "../controllers/teams.controller.js";
 import {
   requireTournamentAuth,
@@ -24,6 +25,12 @@ router.patch(
   requireTournamentAuth,
   requireTournamentParamAuth("tournamentId"),
   patchTeam,
+);
+router.delete(
+  "/:teamId",
+  requireTournamentAuth,
+  requireTournamentParamAuth("tournamentId"),
+  deleteTeam,
 );
 
 export default router;

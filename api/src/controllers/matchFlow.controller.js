@@ -1,6 +1,8 @@
 import { getMatch, updateMatch } from "../repos/matchById.repo.js";
 import { getTeam, hasPlayer } from "../repos/teamsById.repo.js";
 import { emitMatchUpdate, emitTournamentUpdated } from "../socket.js";
+import { buildMatchView } from "../services/dashboard.service.js";
+import { computeLiveStateMetrics } from "../stats/liveState.service.js";
 
 export async function postToss(req, res) {
   const { matchId } = req.params;
@@ -39,6 +41,15 @@ export async function postToss(req, res) {
 
   emitMatchUpdate(updated);
   return res.json({ ok: true, data: updated });
+}
+
+export async function getMatchById(req, res) {
+  const { matchId } = req.params;
+  const view = await buildMatchView(matchId);
+  if (!view?.match) {
+    return res.status(404).json({ ok: false, message: "Match not found" });
+  }
+  return res.json({ ok: true, data: view.match });
 }
 
 export async function postStartInnings(req, res) {
@@ -191,6 +202,17 @@ export async function postStartInnings(req, res) {
     awaiting: null,
     awaitingBowler: false,
     bowlerSetAtBall: 0,
+    outBatterIds: [],
+    lastOverBowlerId: null,
+  };
+
+  const snapshotWithMetrics = {
+    ...snapshot,
+    ...computeLiveStateMetrics({
+      match,
+      state: snapshot,
+      records: [],
+    }),
   };
 
   const updated = await updateMatch(matchId, {
@@ -206,7 +228,7 @@ export async function postStartInnings(req, res) {
         1: { strikerId, nonStrikerId, bowlerId },
       },
     },
-    currentState: snapshot,
+    currentState: snapshotWithMetrics,
   });
 
   emitMatchUpdate(updated);

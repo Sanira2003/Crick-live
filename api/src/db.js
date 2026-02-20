@@ -18,6 +18,11 @@ function isIndexNotFound(err) {
 async function ensureIndexes(database) {
   const teams = database.collection("teams");
 
+  await teams.updateMany(
+    { isDeleted: { $exists: false } },
+    { $set: { isDeleted: false } },
+  );
+
   try {
     await teams.dropIndex("name_1");
     console.log("[db] dropped legacy teams.name_1 index");
@@ -29,26 +34,47 @@ async function ensureIndexes(database) {
 
   const duplicateNames = await teams
     .aggregate([
+      { $match: { isDeleted: false } },
+      { $sort: { createdAt: 1, _id: 1 } },
       {
         $group: {
           _id: { tournamentId: "$tournamentId", name: "$name" },
+          ids: { $push: "$_id" },
           count: { $sum: 1 },
         },
       },
       { $match: { count: { $gt: 1 } } },
-      { $limit: 5 },
     ])
     .toArray();
 
   if (duplicateNames.length > 0) {
-    console.warn(
-      "[db] skipped unique teams index (tournamentId+name): existing duplicates detected",
-    );
-    await teams.createIndex(
-      { tournamentId: 1, name: 1 },
-      { name: "teams_tournamentId_name_lookup" },
-    );
-    return;
+    const now = new Date();
+    let marked = 0;
+
+    for (const group of duplicateNames) {
+      const ids = Array.isArray(group.ids) ? group.ids : [];
+      if (ids.length <= 1) continue;
+      const [, ...dropIds] = ids;
+      if (dropIds.length === 0) continue;
+
+      const result = await teams.updateMany(
+        { _id: { $in: dropIds } },
+        {
+          $set: {
+            isDeleted: true,
+            duplicateIndexCleanup: true,
+            updatedAt: now,
+          },
+        },
+      );
+      marked += result.modifiedCount || 0;
+    }
+
+    if (marked > 0) {
+      console.warn(
+        `[db] marked ${marked} duplicate teams as deleted to enforce unique tournamentId+name`,
+      );
+    }
   }
 
   try {
@@ -62,13 +88,15 @@ async function ensureIndexes(database) {
     }
   }
 
-  await teams.createIndex(
-    { tournamentId: 1, name: 1 },
-    {
-      unique: true,
-      name: "teams_tournamentId_name_unique",
-    },
-  );
+  await teams.createIndex({ tournamentId: 1, name: 1 }, {
+    name: "teams_tournamentId_name_lookup",
+  });
+
+  await teams.createIndex({ tournamentId: 1, name: 1 }, {
+    unique: true,
+    name: "teams_tournamentId_name_unique",
+    partialFilterExpression: { isDeleted: false },
+  });
 }
 
 async function ensureIndexesOnce(database) {

@@ -18,11 +18,25 @@ export async function listTeamsByTournament(tournamentId) {
 
 export async function createTeam({ tournamentId, name, logoUrl, players }) {
   const db = await getDb();
+  const tournamentObjectId = new ObjectId(tournamentId);
+  const normalizedName = name.trim();
+
+  const existing = await col(db).findOne({
+    tournamentId: tournamentObjectId,
+    name: normalizedName,
+    isDeleted: { $ne: true },
+  });
+
+  if (existing) {
+    const duplicate = new Error("duplicate team name");
+    duplicate.code = 11000;
+    throw duplicate;
+  }
 
   const doc = {
-    tournamentId: new ObjectId(tournamentId),
-    name: name.trim(),
-    logoUrl: logoUrl.trim(),
+    tournamentId: tournamentObjectId,
+    name: normalizedName,
+    logoUrl: typeof logoUrl === "string" ? logoUrl.trim() : "",
     players: Array.isArray(players)
       ? players
           .filter((p) => typeof p === "string" && p.trim())
@@ -36,21 +50,29 @@ export async function createTeam({ tournamentId, name, logoUrl, players }) {
   return { _id: result.insertedId, ...doc };
 }
 
-export async function updateTeamPlayers({ teamId, tournamentId, players }) {
+export async function updateTeamPlayers({
+  teamId,
+  tournamentId,
+  players,
+  logoUrl,
+}) {
   const db = await getDb();
+  const setDoc = { updatedAt: new Date() };
 
-  const newPlayers = Array.isArray(players)
-    ? players
-        .filter((p) => typeof p === "string" && p.trim())
-        .map((p) => ({ _id: new ObjectId(), name: p.trim() }))
-    : [];
+  if (Array.isArray(players)) {
+    setDoc.players = players
+      .filter((p) => typeof p === "string" && p.trim())
+      .map((p) => ({ _id: new ObjectId(), name: p.trim() }));
+  }
 
-  await db
-    .collection("teams")
-    .updateOne(
-      { _id: new ObjectId(teamId), tournamentId: new ObjectId(tournamentId) },
-      { $set: { players: newPlayers, updatedAt: new Date() } },
-    );
+  if (typeof logoUrl === "string") {
+    setDoc.logoUrl = logoUrl.trim();
+  }
+
+  await db.collection("teams").updateOne(
+    { _id: new ObjectId(teamId), tournamentId: new ObjectId(tournamentId) },
+    { $set: setDoc },
+  );
 
   return db.collection("teams").findOne({ _id: new ObjectId(teamId) });
 }

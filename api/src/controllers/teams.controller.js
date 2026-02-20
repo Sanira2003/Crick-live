@@ -19,8 +19,8 @@ export async function postTeam(req, res) {
   if (!name || typeof name !== "string") {
     return res.status(400).json({ ok: false, message: "name is required" });
   }
-  if (!logoUrl || typeof logoUrl !== "string") {
-    return res.status(400).json({ ok: false, message: "logoUrl is required" });
+  if (typeof logoUrl !== "undefined" && typeof logoUrl !== "string") {
+    return res.status(400).json({ ok: false, message: "logoUrl must be a string" });
   }
 
   try {
@@ -40,15 +40,29 @@ export async function postTeam(req, res) {
 
 export async function patchTeam(req, res) {
   const { tournamentId, teamId } = req.params;
-  const { players } = req.body || {};
+  const { players, logoUrl } = req.body || {};
+  const hasPlayers = typeof players !== "undefined";
+  const hasLogoUrl = typeof logoUrl !== "undefined";
 
-  if (!Array.isArray(players)) {
-    return res
-      .status(400)
-      .json({ ok: false, message: "players must be an array" });
+  if (!hasPlayers && !hasLogoUrl) {
+    return res.status(400).json({
+      ok: false,
+      message: "players or logoUrl must be provided",
+    });
+  }
+  if (hasPlayers && !Array.isArray(players)) {
+    return res.status(400).json({ ok: false, message: "players must be an array" });
+  }
+  if (hasLogoUrl && typeof logoUrl !== "string") {
+    return res.status(400).json({ ok: false, message: "logoUrl must be a string" });
   }
 
-  const updated = await updateTeamPlayers({ teamId, tournamentId, players });
+  const updated = await updateTeamPlayers({
+    teamId,
+    tournamentId,
+    players,
+    logoUrl,
+  });
   emitTournamentUpdated(tournamentId, { changed: "teamUpdated" });
   return res.json({ ok: true, data: updated });
 }

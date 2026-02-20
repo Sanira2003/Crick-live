@@ -56,6 +56,12 @@ export async function setMatchStatusAndState(matchId, patch) {
       setDoc.innings = { ...patch.innings, current: inningsNo };
     } else {
       setDoc["innings.current"] = inningsNo;
+      if (patch?.currentState?.battingTeamId) {
+        setDoc["innings.battingTeamId"] = patch.currentState.battingTeamId;
+      }
+      if (patch?.currentState?.bowlingTeamId) {
+        setDoc["innings.bowlingTeamId"] = patch.currentState.bowlingTeamId;
+      }
     }
   }
 

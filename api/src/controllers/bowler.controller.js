@@ -1,7 +1,8 @@
 import { ObjectId } from "mongodb";
 import { getMatch, updateMatch } from "../repos/matchById.repo.js";
-import { insertDelivery, nextSeq } from "../repos/deliveries.repo.js";
+import { insertDelivery, listDeliveries, nextSeq } from "../repos/deliveries.repo.js";
 import { emitMatchUpdate } from "../socket.js";
+import { computeLiveStateMetrics } from "../stats/liveState.service.js";
 
 function isObjectIdStr(x) {
   return typeof x === "string" && ObjectId.isValid(x);
@@ -71,14 +72,23 @@ export async function postSetBowler(req, res) {
       .json({ ok: false, message: "Bowler is already selected" });
   }
 
+  if (
+    state.lastOverBowlerId &&
+    String(bowlerId) === String(state.lastOverBowlerId)
+  ) {
+    return res.status(400).json({
+      ok: false,
+      message: "Previous over bowler cannot bowl consecutive overs",
+      lastOverBowlerId: String(state.lastOverBowlerId),
+    });
+  }
+
   const newState = {
     ...state,
     bowlerId,
     bowlerSetAtBall: balls,
     awaitingBowler: false,
   };
-
-  const updated = await updateMatch(matchId, { currentState: newState });
 
   const seq = await nextSeq(matchId, state.inningsNo);
   await insertDelivery({
@@ -90,6 +100,18 @@ export async function postSetBowler(req, res) {
     setAtBall: balls,
     createdAt: new Date(),
   });
+
+  const records = await listDeliveries(matchId, state.inningsNo);
+  const mergedState = {
+    ...newState,
+    ...computeLiveStateMetrics({
+      match,
+      state: newState,
+      records,
+    }),
+  };
+
+  const updated = await updateMatch(matchId, { currentState: mergedState });
 
   emitMatchUpdate(updated);
   return res.json({ ok: true, data: updated });

@@ -2,8 +2,11 @@ import "dotenv/config";
 import express from "express";
 import cors from "cors";
 import http from "http";
+import path from "node:path";
 import { getDb } from "./db.js";
 import tournamentsRoutes from "./routes/tournaments.routes.js";
+import adminRoutes from "./routes/admin.routes.js";
+import uploadsRoutes from "./routes/uploads.routes.js";
 import matchFlowRoutes from "./routes/matches.flow.routes.js";
 import ballRoutes from "./routes/ball.routes.js";
 import batterRoutes from "./routes/batter.routes.js";
@@ -20,6 +23,7 @@ app.use(
     credentials: true,
   }),
 );
+app.use("/uploads/local", express.static(path.join(process.cwd(), "public", "uploads")));
 
 app.get("/health", async (_req, res) => {
   try {
@@ -35,6 +39,8 @@ app.get("/health", async (_req, res) => {
 
 // -----
 app.use("/tournaments", tournamentsRoutes);
+app.use("/admin", adminRoutes);
+app.use("/uploads", uploadsRoutes);
 app.use("/matches", matchFlowRoutes);
 app.use("/matches", ballRoutes);
 app.use("/matches", batterRoutes);

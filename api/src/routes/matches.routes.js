@@ -1,5 +1,9 @@
 import express from "express";
-import { getMatches, postMatch } from "../controllers/matches.controller.js";
+import {
+  deleteMatch,
+  getMatches,
+  postMatch,
+} from "../controllers/matches.controller.js";
 import {
   requireTournamentAuth,
   requireTournamentParamAuth,
@@ -13,6 +17,12 @@ router.post(
   requireTournamentAuth,
   requireTournamentParamAuth("tournamentId"),
   postMatch,
+);
+router.delete(
+  "/:matchId",
+  requireTournamentAuth,
+  requireTournamentParamAuth("tournamentId"),
+  deleteMatch,
 );
 
 export default router;

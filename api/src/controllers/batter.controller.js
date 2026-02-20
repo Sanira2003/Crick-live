@@ -1,7 +1,8 @@
 import { ObjectId } from "mongodb";
 import { getMatch, updateMatch } from "../repos/matchById.repo.js";
-import { insertDelivery, nextSeq } from "../repos/deliveries.repo.js";
+import { insertDelivery, listDeliveries, nextSeq } from "../repos/deliveries.repo.js";
 import { emitMatchUpdate } from "../socket.js";
+import { computeLiveStateMetrics } from "../stats/liveState.service.js";
 
 function isObjectIdStr(x) {
   return typeof x === "string" && ObjectId.isValid(x);
@@ -71,12 +72,18 @@ export async function postSetBatter(req, res) {
       .json({ ok: false, message: "batter already on pitch" });
   }
 
+  const outIds = new Set((state.outBatterIds || []).map((id) => String(id)));
+  if (outIds.has(String(batterId))) {
+    return res.status(400).json({
+      ok: false,
+      message: "Batter already out and cannot bat again",
+    });
+  }
+
   const newState = { ...state, awaiting: null };
   if (end === "STRIKER_END") newState.strikerId = batterId;
   else newState.nonStrikerId = batterId;
   newState.awaitingBowler = shouldAwaitBowler(newState);
-
-  const updated = await updateMatch(matchId, { currentState: newState });
 
   const seq = await nextSeq(matchId, state.inningsNo);
   await insertDelivery({
@@ -88,6 +95,18 @@ export async function postSetBatter(req, res) {
     batterId,
     createdAt: new Date(),
   });
+
+  const records = await listDeliveries(matchId, state.inningsNo);
+  const mergedState = {
+    ...newState,
+    ...computeLiveStateMetrics({
+      match,
+      state: newState,
+      records,
+    }),
+  };
+
+  const updated = await updateMatch(matchId, { currentState: mergedState });
 
   emitMatchUpdate(updated);
 

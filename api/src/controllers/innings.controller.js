@@ -2,6 +2,7 @@ import { ObjectId } from "mongodb";
 import { getMatch } from "../repos/matchById.repo.js";
 import { setMatchStatusAndState } from "../repos/matchEngine.repo.js";
 import { emitMatchUpdate, emitTournamentUpdated } from "../socket.js";
+import { computeLiveStateMetrics } from "../stats/liveState.service.js";
 
 function isObjectIdStr(x) {
   return typeof x === "string" && ObjectId.isValid(x);
@@ -112,12 +113,23 @@ export async function postStartInnings2(req, res) {
     awaiting: null,
     awaitingBowler: false,
     bowlerSetAtBall: 0,
+    outBatterIds: [],
+    lastOverBowlerId: null,
+  };
+
+  const newStateWithMetrics = {
+    ...newState,
+    ...computeLiveStateMetrics({
+      match,
+      state: newState,
+      records: [],
+    }),
   };
 
   const updated = await setMatchStatusAndState(matchId, {
     status: "LIVE",
     innings: newInnings,
-    currentState: newState,
+    currentState: newStateWithMetrics,
   });
 
   emitMatchUpdate(updated);

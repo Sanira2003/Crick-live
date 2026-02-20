@@ -12,6 +12,12 @@ import {
   removeInningsSummary,
 } from "../repos/matchEngine.repo.js";
 import { emitMatchUpdate, emitTournamentUpdated } from "../socket.js";
+import { buildTournamentDashboard } from "../services/dashboard.service.js";
+import {
+  completionReasonFromFlags,
+  computeLiveStateMetrics,
+  resultTextFromResult,
+} from "../stats/liveState.service.js";
 
 const EXTRAS = ["NONE", "WIDE", "NOBALL", "BYE", "LEG_BYE"];
 const WICKETS = ["BOWLED", "CAUGHT", "STUMPED", "RUNOUT", "HIT_WICKET", "LBW"];
@@ -64,6 +70,26 @@ function computeResult(match, innings1Runs, innings2State) {
   }
 
   return { winnerTeamId: null, wonBy: "TIE", margin: 0 };
+}
+
+function withResultSummary(result, completionReason) {
+  if (!result) return null;
+  return {
+    ...result,
+    completionReason,
+    resultText: resultTextFromResult(result),
+  };
+}
+
+function withLiveMetrics(match, state, records) {
+  return {
+    ...state,
+    ...computeLiveStateMetrics({
+      match,
+      state,
+      records,
+    }),
+  };
 }
 
 function computeAwaitingBowler(state) {
@@ -230,6 +256,8 @@ function buildReplayBase(match, state) {
     bowlerSetAtBall: Number.isInteger(start?.bowlerSetAtBall)
       ? start.bowlerSetAtBall
       : 0,
+    outBatterIds: Array.isArray(state?.outBatterIds) ? state.outBatterIds : [],
+    lastOverBowlerId: state?.lastOverBowlerId ?? null,
   };
 }
 
@@ -266,6 +294,36 @@ function toInningsBreakState(summary) {
     awaiting: null,
     awaitingBowler: false,
     bowlerSetAtBall: balls,
+    outBatterIds: [],
+    lastOverBowlerId: null,
+  };
+}
+
+function toInningsOneConfig(match, innings1Summary) {
+  const prev = match?.innings || {};
+  const battingTeamId =
+    innings1Summary?.battingTeamId ?? prev.bowlingTeamId ?? prev.battingTeamId ?? null;
+  const bowlingTeamId =
+    innings1Summary?.bowlingTeamId ?? prev.battingTeamId ?? prev.bowlingTeamId ?? null;
+
+  const battingPlayerIds = Array.isArray(prev.bowlingPlayerIds)
+    ? prev.bowlingPlayerIds
+    : Array.isArray(prev.battingPlayerIds)
+      ? prev.battingPlayerIds
+      : [];
+  const bowlingPlayerIds = Array.isArray(prev.battingPlayerIds)
+    ? prev.battingPlayerIds
+    : Array.isArray(prev.bowlingPlayerIds)
+      ? prev.bowlingPlayerIds
+      : [];
+
+  return {
+    current: 1,
+    battingTeamId,
+    bowlingTeamId,
+    battingPlayerIds,
+    bowlingPlayerIds,
+    starts: prev.starts || {},
   };
 }
 
@@ -494,6 +552,7 @@ export async function postBall(req, res) {
   // recompute state from records (BALL + events)
   const records = await listDeliveries(matchId, state.inningsNo);
   let newState = replayState(buildReplayBase(match, state), records);
+  newState = withLiveMetrics(match, newState, records);
 
   // ---- innings/match end checks ----
   const limitBalls = maxLegalBalls(match);
@@ -507,6 +566,11 @@ export async function postBall(req, res) {
     newState.runs >= newState.target;
 
   const inningsEnded = allOut || ballsDone || targetReached;
+  const completionReason = completionReasonFromFlags({
+    allOut,
+    ballsDone,
+    targetReached,
+  });
 
   if (inningsEnded) {
     newState.awaiting = null;
@@ -516,12 +580,13 @@ export async function postBall(req, res) {
 
     if (newState.inningsNo === 1) {
       // innings 1 -> break
-      const breakState = {
+      let breakState = {
         ...newState,
         strikerId: null,
         nonStrikerId: null,
         bowlerId: null,
       };
+      breakState = withLiveMetrics(match, breakState, records);
 
       const updatedMatch = await setMatchStatusAndState(matchId, {
         status: "INNINGS_BREAK",
@@ -530,10 +595,12 @@ export async function postBall(req, res) {
       });
 
       emitMatchUpdate(updatedMatch);
+      const dashboard = await buildTournamentDashboard(match.tournamentId);
       emitTournamentUpdated(match.tournamentId, {
         changed: "matchStatusChanged",
         matchId: String(updatedMatch._id),
         status: updatedMatch.status,
+        dashboard,
       });
 
       return res
@@ -549,7 +616,10 @@ export async function postBall(req, res) {
     const result =
       innings1Runs == null
         ? null
-        : computeResult(match, innings1Runs, newState);
+        : withResultSummary(
+          computeResult(match, innings1Runs, newState),
+          completionReason,
+        );
 
     const updatedMatch = await setMatchStatusAndState(matchId, {
       status: "COMPLETED",
@@ -558,10 +628,12 @@ export async function postBall(req, res) {
     });
 
     emitMatchUpdate(updatedMatch);
+    const dashboard = await buildTournamentDashboard(match.tournamentId);
     emitTournamentUpdated(match.tournamentId, {
       changed: "matchCompleted",
       matchId: String(updatedMatch._id),
       status: updatedMatch.status,
+      dashboard,
     });
 
     return res
@@ -610,7 +682,8 @@ export async function postUndo(req, res) {
       .json({ ok: false, message: "No deliveries to undo" });
 
   const records = await listDeliveries(matchId, state.inningsNo);
-  const newState = replayState(buildReplayBase(match, state), records);
+  let newState = replayState(buildReplayBase(match, state), records);
+  newState = withLiveMetrics(match, newState, records);
 
   // recompute ended flags
   const limitBalls = maxLegalBalls(match);
@@ -624,28 +697,36 @@ export async function postUndo(req, res) {
     newState.runs >= newState.target;
 
   const inningsEnded = allOut || ballsDone || targetReached;
+  const completionReason = completionReasonFromFlags({
+    allOut,
+    ballsDone,
+    targetReached,
+  });
 
   // Decide status
   if (newState.inningsNo === 1) {
     if (inningsEnded) {
       // still break
       await pushInningsSummary(matchId, toInningsSummary(newState));
-      const breakState = {
+      let breakState = {
         ...newState,
         strikerId: null,
         nonStrikerId: null,
         bowlerId: null,
       };
+      breakState = withLiveMetrics(match, breakState, records);
       const updated = await setMatchStatusAndState(matchId, {
         status: "INNINGS_BREAK",
         currentState: breakState,
         result: null,
       });
       emitMatchUpdate(updated);
+      const dashboard = await buildTournamentDashboard(match.tournamentId);
       emitTournamentUpdated(match.tournamentId, {
         changed: "undo",
         matchId: String(updated._id),
         status: updated.status,
+        dashboard,
       });
       return res.json({ ok: true, data: { removed, match: updated } });
     }
@@ -658,10 +739,12 @@ export async function postUndo(req, res) {
       result: null,
     });
     emitMatchUpdate(updated);
+    const dashboard = await buildTournamentDashboard(match.tournamentId);
     emitTournamentUpdated(match.tournamentId, {
       changed: "undo",
       matchId: String(updated._id),
       status: updated.status,
+      dashboard,
     });
     return res.json({ ok: true, data: { removed, match: updated } });
   }
@@ -678,25 +761,32 @@ export async function postUndo(req, res) {
         result: null,
       });
       emitMatchUpdate(updated);
+      const dashboard = await buildTournamentDashboard(match.tournamentId);
       emitTournamentUpdated(match.tournamentId, {
         changed: "undo",
         matchId: String(updated._id),
         status: updated.status,
+        dashboard,
       });
       return res.json({ ok: true, data: { removed, match: updated } });
     }
 
-    const breakState = toInningsBreakState(i1);
+    let breakState = toInningsBreakState(i1);
+    breakState = withLiveMetrics(match, breakState, records);
+    const inningsOne = toInningsOneConfig(match, i1);
     const updated = await setMatchStatusAndState(matchId, {
       status: "INNINGS_BREAK",
+      innings: inningsOne,
       currentState: breakState,
       result: null,
     });
     emitMatchUpdate(updated);
+    const dashboard = await buildTournamentDashboard(match.tournamentId);
     emitTournamentUpdated(match.tournamentId, {
       changed: "undo",
       matchId: String(updated._id),
       status: updated.status,
+      dashboard,
     });
     return res.json({ ok: true, data: { removed, match: updated } });
   }
@@ -709,7 +799,10 @@ export async function postUndo(req, res) {
     const result =
       innings1Runs == null
         ? null
-        : computeResult(match, innings1Runs, newState);
+        : withResultSummary(
+          computeResult(match, innings1Runs, newState),
+          completionReason,
+        );
 
     const updated = await setMatchStatusAndState(matchId, {
       status: "COMPLETED",
@@ -717,10 +810,12 @@ export async function postUndo(req, res) {
       result,
     });
     emitMatchUpdate(updated);
+    const dashboard = await buildTournamentDashboard(match.tournamentId);
     emitTournamentUpdated(match.tournamentId, {
       changed: "undo",
       matchId: String(updated._id),
       status: updated.status,
+      dashboard,
     });
     return res.json({ ok: true, data: { removed, match: updated } });
   }
@@ -733,10 +828,12 @@ export async function postUndo(req, res) {
     result: null,
   });
   emitMatchUpdate(updated);
+  const dashboard = await buildTournamentDashboard(match.tournamentId);
   emitTournamentUpdated(match.tournamentId, {
     changed: "undo",
     matchId: String(updated._id),
     status: updated.status,
+    dashboard,
   });
   return res.json({ ok: true, data: { removed, match: updated } });
 }

@@ -50,3 +50,8 @@ export function emitTournamentUpdated(tournamentId, payload = {}) {
     ...payload,
   });
 }
+
+export function emitGlobalTournamentUpdated(payload = {}) {
+  if (!io) return;
+  io.emit("tournamentUpdated", payload);
+}

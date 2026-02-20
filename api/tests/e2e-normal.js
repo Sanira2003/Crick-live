@@ -163,6 +163,97 @@ async function main() {
     });
     record(true, "start innings 1");
 
+    const runoutSingle = await request("POST", `/matches/${matchId}/ball`, {
+      token,
+      expectedStatus: 201,
+      body: {
+        runsOffBat: 1,
+        extras: { type: "NONE", base: 0, runs: 0 },
+        wicket: {
+          kind: "RUNOUT",
+          outBatterId: findPlayer(teamA, "A_B1"),
+          outRole: "STRIKER",
+          newBatterEnd: "NON_STRIKER_END",
+        },
+      },
+    });
+    const runoutSingleState = runoutSingle.json.data.match.currentState;
+    assert(runoutSingleState.wickets === 1, "runout + single should add wicket");
+    assert(
+      String(runoutSingleState.strikerId) === findPlayer(teamA, "A_B2"),
+      "runout should remove selected out batter and keep survivor at correct end",
+    );
+    assert(
+      runoutSingleState.awaiting?.end === "NON_STRIKER_END",
+      "runout awaiting end should honor scorer-selected newBatterEnd",
+    );
+    assert(
+      Number(runoutSingleState.strikerStats?.runs || 0) === 0,
+      "active striker after runout should be the surviving batter",
+    );
+    assert(
+      String(runoutSingleState.awaiting?.outBatterId || "") ===
+        findPlayer(teamA, "A_B1"),
+      "runout awaiting out batter should match selected out player",
+    );
+    assert(
+      Number(runoutSingleState.runs || 0) === 1,
+      "runout + single should still add scoring runs",
+    );
+    record(true, "runout + bat single keeps striker and credits run");
+
+    await request("POST", `/matches/${matchId}/set-batter`, {
+      token,
+      expectedStatus: 200,
+      body: {
+        end: "NON_STRIKER_END",
+        batterId: findPlayer(teamA, "A_B3"),
+      },
+    });
+    record(true, "set batter after runout + single");
+
+    await request("POST", `/matches/${matchId}/ball`, {
+      token,
+      expectedStatus: 400,
+      body: {
+        runsOffBat: 4,
+        extras: { type: "NONE", base: 0, runs: 0 },
+        wicket: {
+          kind: "RUNOUT",
+          outRole: "STRIKER",
+          newBatterEnd: "STRIKER_END",
+        },
+      },
+    });
+    record(true, "backend rejects runout + boundary");
+
+    const runoutWide = await request("POST", `/matches/${matchId}/ball`, {
+      token,
+      expectedStatus: 201,
+      body: {
+        runsOffBat: 0,
+        extras: { type: "WIDE", base: 1, runs: 0 },
+        wicket: {
+          kind: "RUNOUT",
+          outBatterId: findPlayer(teamA, "A_B3"),
+          outRole: "NON_STRIKER",
+          newBatterEnd: "NON_STRIKER_END",
+        },
+      },
+    });
+    assert(runoutWide.json.data.match.currentState.wickets === 2, "runout + wide should add wicket");
+    record(true, "runout + wide allowed");
+
+    await request("POST", `/matches/${matchId}/set-batter`, {
+      token,
+      expectedStatus: 200,
+      body: {
+        end: "NON_STRIKER_END",
+        batterId: findPlayer(teamA, "A_B4"),
+      },
+    });
+    record(true, "set batter after runout + wide");
+
     const noBall = await request("POST", `/matches/${matchId}/ball`, {
       token,
       expectedStatus: 201,
@@ -172,18 +263,23 @@ async function main() {
       },
     });
     const noBallState = noBall.json.data.match.currentState;
-    assert(noBallState.balls === 0, "no-ball should not increase legal ball count");
+    const aB2Id = findPlayer(teamA, "A_B2");
+    const aB2Stats =
+      String(noBallState.strikerId) === aB2Id
+        ? noBallState.strikerStats
+        : noBallState.nonStrikerStats;
+    assert(noBallState.balls === 1, "no-ball should not increase legal ball count");
     assert(
-      Number(noBallState.nonStrikerStats?.runs || 0) === 1,
+      Number(aB2Stats?.runs || 0) === 1,
       "no-ball run off bat should be added to batter",
     );
     assert(
-      Number(noBallState.nonStrikerStats?.balls || 0) === 1,
+      Number(aB2Stats?.balls || 0) === 1,
       "no-ball should count as batter ball faced",
     );
     record(true, "no-ball counts batter run and ball faced");
 
-    for (let i = 0; i < 6; i += 1) {
+    for (let i = 0; i < 5; i += 1) {
       await request("POST", `/matches/${matchId}/ball`, {
         token,
         expectedStatus: 201,
@@ -208,15 +304,27 @@ async function main() {
     });
     record(true, "start innings 2");
 
-    const completed = await request("POST", `/matches/${matchId}/ball`, {
+    const chaseBallOne = await request("POST", `/matches/${matchId}/ball`, {
       token,
       expectedStatus: 201,
       body: {
-        runsOffBat: 3,
+        runsOffBat: 4,
         extras: { type: "NONE", base: 0, runs: 0 },
       },
     });
-    assert(completed.json.data.match.status === "COMPLETED", "expected match completed");
+    let completedMatch = chaseBallOne.json.data.match;
+    if (completedMatch.status !== "COMPLETED") {
+      const chaseBallTwo = await request("POST", `/matches/${matchId}/ball`, {
+        token,
+        expectedStatus: 201,
+        body: {
+          runsOffBat: 1,
+          extras: { type: "NONE", base: 0, runs: 0 },
+        },
+      });
+      completedMatch = chaseBallTwo.json.data.match;
+    }
+    assert(completedMatch.status === "COMPLETED", "expected match completed");
     record(true, "complete match");
 
     const dashboard = await request("GET", `/tournaments/${tournamentId}/dashboard`, {

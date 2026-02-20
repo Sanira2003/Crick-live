@@ -47,8 +47,14 @@ export function resultTextFromResult(result) {
   if (!result) return null;
 
   if (result.wonBy === "TIE") return "Match tied";
-  if (result.wonBy === "WICKETS") return `Won by ${toNumber(result.margin)} wickets`;
-  if (result.wonBy === "RUNS") return `Won by ${toNumber(result.margin)} runs`;
+  if (result.wonBy === "WICKETS") {
+    const base = `Won by ${toNumber(result.margin)} wickets`;
+    return result.decidedBySuperOver ? `${base} (Super Over)` : base;
+  }
+  if (result.wonBy === "RUNS") {
+    const base = `Won by ${toNumber(result.margin)} runs`;
+    return result.decidedBySuperOver ? `${base} (Super Over)` : base;
+  }
   return null;
 }
 
@@ -144,8 +150,8 @@ export function computeLiveStateMetrics({ match, state, records }) {
   let runsNeeded = null;
   let ballsRemaining = null;
 
-  if (inningsNo === 2 && state?.target != null) {
-    const maxBalls = toNumber(match?.overs) * ballsPerOver;
+  if (state?.target != null) {
+    const maxBalls = toNumber(state?.maxBalls) || toNumber(match?.overs) * ballsPerOver;
     runsNeeded = Math.max(toNumber(state.target) - runs, 0);
     ballsRemaining = Math.max(maxBalls - balls, 0);
     requiredRR = runsNeeded === 0

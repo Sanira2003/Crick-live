@@ -5,6 +5,7 @@ import { emitMatchUpdate, emitTournamentUpdated } from "../socket.js";
 import { computeLiveStateMetrics } from "../stats/liveState.service.js";
 import {
   eligibleBowlersForPhase,
+  inningsGenderBuckets,
   PHASE_BOYS,
 } from "../utils/girlsOver.js";
 
@@ -71,11 +72,17 @@ export async function postSetBowler(req, res) {
   }
 
   const phase = state.phase || PHASE_BOYS;
-  const phaseEligible = eligibleBowlersForPhase(match, phase);
+  const buckets = inningsGenderBuckets(match?.innings);
+  const phaseEligible = state.isSuperOver
+    ? buckets.bowlingPlayerIds
+    : eligibleBowlersForPhase(match, phase);
   if (!phaseEligible.includes(String(bowlerId))) {
     return res.status(400).json({
       ok: false,
       message:
+        state.isSuperOver
+          ? "Bowler must be from bowling squad"
+          :
         phase === "GIRLS"
           ? "Only girls can bowl in GIRLS phase"
           : "Only boys can bowl in BOYS phase",
@@ -89,6 +96,7 @@ export async function postSetBowler(req, res) {
   }
 
   if (
+    !state.isSuperOver &&
     state.lastOverBowlerId &&
     String(bowlerId) === String(state.lastOverBowlerId)
   ) {

@@ -48,6 +48,148 @@ function maxLegalBalls(match) {
   return (match.overs || 0) * (match.ballsPerOver || 0);
 }
 
+function isSuperOverState(state) {
+  return !!state?.isSuperOver;
+}
+
+function superOverRoundFromInningsNo(inningsNo) {
+  const absolute = Number(inningsNo);
+  if (!Number.isInteger(absolute) || absolute < 3) return 1;
+  return Math.floor((absolute - 3) / 2) + 1;
+}
+
+function superOverInningsNoFromAbsolute(inningsNo) {
+  const absolute = Number(inningsNo);
+  if (!Number.isInteger(absolute) || absolute < 3) return 1;
+  return (absolute - 3) % 2 === 0 ? 1 : 2;
+}
+
+function superOverAbsoluteInningsNo(round, superOverInningsNo) {
+  const r = Number(round);
+  const i = Number(superOverInningsNo);
+  return 2 + (r - 1) * 2 + i;
+}
+
+function superOverWicketLimit(state) {
+  const limit = Number(state?.maxWickets || 2);
+  return Number.isInteger(limit) && limit > 0 ? limit : 2;
+}
+
+function maxLegalBallsForState(match, state) {
+  if (!isSuperOverState(state)) {
+    return maxLegalBalls(match);
+  }
+
+  const configured = Number(
+    state?.maxBalls || state?.ballsPerOver || match?.ballsPerOver || 6,
+  );
+  return Number.isInteger(configured) && configured > 0
+    ? configured
+    : Number(match?.ballsPerOver || 6);
+}
+
+function opponentTeamId(match, teamId) {
+  const teamAId = String(match?.teamAId || "");
+  const teamBId = String(match?.teamBId || "");
+  const id = String(teamId || "");
+  if (!id) return "";
+  if (id === teamAId) return teamBId;
+  if (id === teamBId) return teamAId;
+  return "";
+}
+
+function initialSuperOverFirstBattingTeamId(match, summaries = []) {
+  const innings2 = (summaries || []).find((summary) => Number(summary?.inningsNo) === 2);
+  if (innings2?.battingTeamId) return String(innings2.battingTeamId);
+  if (match?.innings?.battingTeamId) return String(match.innings.battingTeamId);
+  return "";
+}
+
+function resolveRoundFirstBattingTeamId(match, inningsNo, state, summaries = []) {
+  const round = superOverRoundFromInningsNo(inningsNo);
+  const firstInningsNo = superOverAbsoluteInningsNo(round, 1);
+  const firstSummary = (summaries || []).find(
+    (summary) => Number(summary?.inningsNo) === firstInningsNo,
+  );
+  if (firstSummary?.battingTeamId) {
+    return String(firstSummary.battingTeamId);
+  }
+
+  if (superOverInningsNoFromAbsolute(inningsNo) === 1 && state?.battingTeamId) {
+    return String(state.battingTeamId);
+  }
+
+  const initialFirst = initialSuperOverFirstBattingTeamId(match, summaries);
+  if (initialFirst) {
+    if (round % 2 === 1) return initialFirst;
+    return opponentTeamId(match, initialFirst);
+  }
+
+  if (state?.superOverFirstBattingTeamId) {
+    return String(state.superOverFirstBattingTeamId);
+  }
+
+  return "";
+}
+
+function buildSuperOverPendingState(baseState, {
+  nextRound,
+  nextSuperOverInningsNo,
+  firstBattingTeamId,
+}) {
+  return {
+    ...baseState,
+    isSuperOver: false,
+    awaitingSuperOverStart: true,
+    superOverRound: Number(nextRound || 1),
+    superOverInningsNo: Number(nextSuperOverInningsNo || 1),
+    superOverFirstBattingTeamId: String(firstBattingTeamId || ""),
+    maxWickets: 2,
+    maxBalls: Number(baseState?.ballsPerOver || 6),
+    phase: PHASE_BOYS,
+    girlsPhaseBallsConsumed: 0,
+    strikerId: null,
+    nonStrikerId: null,
+    bowlerId: null,
+    target: null,
+    awaiting: null,
+    awaitingBowler: false,
+    lastOverBowlerId: null,
+  };
+}
+
+function computeSuperOverResult(match, summaries, secondInningsState) {
+  const secondInningsNo = Number(secondInningsState?.inningsNo || 0);
+  const firstInningsNo = secondInningsNo - 1;
+  const first = (summaries || []).find(
+    (summary) => Number(summary?.inningsNo) === firstInningsNo,
+  );
+  const second = (summaries || []).find(
+    (summary) => Number(summary?.inningsNo) === secondInningsNo,
+  );
+  if (!first || !second) return null;
+
+  const firstRuns = Number(first.runs || 0);
+  const secondRuns = Number(second.runs || 0);
+  if (secondRuns > firstRuns) {
+    const wicketsLost = Number(second.wickets || secondInningsState?.wickets || 0);
+    return {
+      winnerTeamId: secondInningsState.battingTeamId,
+      wonBy: "WICKETS",
+      margin: Math.max(0, superOverWicketLimit(secondInningsState) - wicketsLost),
+    };
+  }
+  if (secondRuns < firstRuns) {
+    return {
+      winnerTeamId: first.battingTeamId,
+      wonBy: "RUNS",
+      margin: firstRuns - secondRuns,
+    };
+  }
+
+  return { winnerTeamId: null, wonBy: "TIE", margin: 0 };
+}
+
 function battingMalePlayerIds(match) {
   const buckets = inningsGenderBuckets(match?.innings);
   return buckets.battingMalePlayerIds;
@@ -142,6 +284,16 @@ function maybeSwapEnds(strikerId, nonStrikerId) {
   return [nonStrikerId, strikerId];
 }
 
+function forceSwapEnds(strikerId, nonStrikerId) {
+  return [nonStrikerId || null, strikerId || null];
+}
+
+function swapEnd(end) {
+  if (end === "STRIKER_END") return "NON_STRIKER_END";
+  if (end === "NON_STRIKER_END") return "STRIKER_END";
+  return end;
+}
+
 function resolveOutEnd(state, outBatterId) {
   if (!outBatterId) return null;
   const outId = String(outBatterId);
@@ -228,6 +380,13 @@ function replayState(baseState, records) {
     phase: baseState.phase || girlsPhaseForMatch(baseState),
     girlsOverEnabled: !!baseState.girlsOverEnabled,
     girlsPhaseBallsConsumed: 0,
+    isSuperOver: !!baseState.isSuperOver,
+    awaitingSuperOverStart: !!baseState.awaitingSuperOverStart,
+    superOverRound: Number(baseState.superOverRound || 0),
+    superOverInningsNo: Number(baseState.superOverInningsNo || 0),
+    superOverFirstBattingTeamId: baseState.superOverFirstBattingTeamId || "",
+    maxWickets: Number(baseState.maxWickets || 0),
+    maxBalls: Number(baseState.maxBalls || 0),
     outBatterIds: [],
   };
 
@@ -268,16 +427,17 @@ function replayState(baseState, records) {
 
     const paritySource =
       (d.runsOffBat || 0) + (d.overthrowRuns || 0) + (d.extras?.runs || 0);
+    const isRunout = d.wicket?.kind === "RUNOUT";
 
     let strikerId = state.strikerId;
     let nonStrikerId = state.nonStrikerId;
 
-    if (paritySource % 2 === 1) {
+    if (!isRunout && paritySource % 2 === 1) {
       [strikerId, nonStrikerId] = maybeSwapEnds(strikerId, nonStrikerId);
     }
 
     const overEnded = d.legal && state.balls % state.ballsPerOver === 0;
-    if (overEnded) {
+    if (overEnded && !isRunout) {
       [strikerId, nonStrikerId] = maybeSwapEnds(strikerId, nonStrikerId);
       if (state.bowlerId) state.lastOverBowlerId = state.bowlerId;
     }
@@ -314,20 +474,53 @@ function replayState(baseState, records) {
 
         state.awaiting = null;
       } else if (outBatterId) {
+        let outEnd = resolvedOutEnd;
+        if (!outEnd && d.wicket.outRole === "STRIKER") outEnd = "STRIKER_END";
+        if (!outEnd && d.wicket.outRole === "NON_STRIKER") {
+          outEnd = "NON_STRIKER_END";
+        }
+
         const newBatterEnd =
           d.wicket.kind === "RUNOUT"
-            ? d.wicket.newBatterEnd || resolvedOutEnd || "STRIKER_END"
-            : resolvedOutEnd || d.wicket.newBatterEnd || "STRIKER_END";
+            ? d.wicket.newBatterEnd || outEnd || "STRIKER_END"
+            : outEnd || d.wicket.newBatterEnd || "STRIKER_END";
+
+        if (outEnd === "STRIKER_END") state.strikerId = null;
+        if (outEnd === "NON_STRIKER_END") state.nonStrikerId = null;
+
+        if (newBatterEnd === "STRIKER_END" && state.strikerId && !state.nonStrikerId) {
+          state.nonStrikerId = state.strikerId;
+          state.strikerId = null;
+        }
+        if (
+          newBatterEnd === "NON_STRIKER_END" &&
+          state.nonStrikerId &&
+          !state.strikerId
+        ) {
+          state.strikerId = state.nonStrikerId;
+          state.nonStrikerId = null;
+        }
 
         state.awaiting = {
           end: newBatterEnd,
           outBatterId,
           kind: d.wicket.kind,
         };
-
-        if (newBatterEnd === "STRIKER_END") state.strikerId = null;
-        if (newBatterEnd === "NON_STRIKER_END") state.nonStrikerId = null;
       }
+    }
+
+    if (overEnded && isRunout) {
+      [state.strikerId, state.nonStrikerId] = forceSwapEnds(
+        state.strikerId,
+        state.nonStrikerId,
+      );
+      if (state.awaiting?.end) {
+        state.awaiting = {
+          ...state.awaiting,
+          end: swapEnd(state.awaiting.end),
+        };
+      }
+      if (state.bowlerId) state.lastOverBowlerId = state.bowlerId;
     }
 
     state.lastBall = {
@@ -366,6 +559,13 @@ function replayState(baseState, records) {
 function buildReplayBase(match, state) {
   const inningsNo = Number(state?.inningsNo || match?.innings?.current || 1);
   const start = match?.innings?.starts?.[inningsNo] || null;
+  const derivedSuperOver = !!state?.isSuperOver || inningsNo > 2;
+  const derivedMaxBalls = derivedSuperOver
+    ? Number(state?.maxBalls || state?.ballsPerOver || match?.ballsPerOver || 6)
+    : 0;
+  const derivedMaxWickets = derivedSuperOver
+    ? Number(state?.maxWickets || 2)
+    : 0;
 
   return {
     inningsNo,
@@ -373,6 +573,13 @@ function buildReplayBase(match, state) {
     phase:
       state?.phase || start?.phase || girlsPhaseForMatch(match),
     girlsPhaseBallsConsumed: Number(state?.girlsPhaseBallsConsumed || 0),
+    isSuperOver: derivedSuperOver,
+    awaitingSuperOverStart: !!state?.awaitingSuperOverStart,
+    superOverRound: Number(state?.superOverRound || 0),
+    superOverInningsNo: Number(state?.superOverInningsNo || 0),
+    superOverFirstBattingTeamId: state?.superOverFirstBattingTeamId || "",
+    maxWickets: derivedMaxWickets,
+    maxBalls: derivedMaxBalls,
     battingTeamId: state?.battingTeamId ?? match?.innings?.battingTeamId ?? null,
     bowlingTeamId: state?.bowlingTeamId ?? match?.innings?.bowlingTeamId ?? null,
     strikerId: start?.strikerId ?? state?.strikerId ?? null,
@@ -404,6 +611,9 @@ function toInningsSummary(state) {
     wickets: state.wickets,
     balls: state.balls,
     ballsPerOver: state.ballsPerOver,
+    isSuperOver: !!state?.isSuperOver,
+    superOverRound: Number(state?.superOverRound || 0),
+    superOverInningsNo: Number(state?.superOverInningsNo || 0),
     endedAt: new Date(),
   };
 }
@@ -483,8 +693,14 @@ function toInningsOneConfig(match, innings1Summary) {
 
 function validateCurrentPlayersForPhase(match, state) {
   const phase = state.phase || girlsPhaseForMatch(match);
-  const eligibleBatters = eligibleBattersForPhase(match, phase);
-  const eligibleBowlers = eligibleBowlersForPhase(match, phase);
+  const buckets = inningsGenderBuckets(match?.innings);
+  const superOver = !!state?.isSuperOver;
+  const eligibleBatters = superOver
+    ? buckets.battingPlayerIds
+    : eligibleBattersForPhase(match, phase);
+  const eligibleBowlers = superOver
+    ? buckets.bowlingPlayerIds
+    : eligibleBowlersForPhase(match, phase);
 
   const strikerId = state.strikerId ? String(state.strikerId) : "";
   const nonStrikerId = state.nonStrikerId ? String(state.nonStrikerId) : "";
@@ -508,6 +724,9 @@ function validateCurrentPlayersForPhase(match, state) {
     return {
       ok: false,
       message:
+        superOver
+          ? "Selected striker is not in batting squad"
+          :
         phase === PHASE_GIRLS
           ? "Girls phase allows only girls to bat"
           : "Boys phase allows only boys to bat",
@@ -518,6 +737,9 @@ function validateCurrentPlayersForPhase(match, state) {
     return {
       ok: false,
       message:
+        superOver
+          ? "Selected non-striker is not in batting squad"
+          :
         phase === PHASE_GIRLS
           ? "Girls phase allows only girls to bat"
           : "Boys phase allows only boys to bat",
@@ -535,6 +757,9 @@ function validateCurrentPlayersForPhase(match, state) {
     return {
       ok: false,
       message:
+        superOver
+          ? "Selected bowler is not in bowling squad"
+          :
         phase === PHASE_GIRLS
           ? "Girls phase allows only girls to bowl"
           : "Boys phase allows only boys to bowl",
@@ -696,13 +921,25 @@ export async function postBall(req, res) {
     }
 
     if (wicket.kind === "RUNOUT") {
-      const outRole = wicket.outRole;
+      const requestedOutRole = wicket.outRole;
       const newBatterEnd = wicket.newBatterEnd;
+      const requestedOutBatterId = wicket.outBatterId
+        ? String(wicket.outBatterId)
+        : "";
 
-      if (!["STRIKER", "NON_STRIKER"].includes(outRole)) {
+      const strikerId = state.strikerId ? String(state.strikerId) : "";
+      const nonStrikerId = state.nonStrikerId ? String(state.nonStrikerId) : "";
+      let outRole = requestedOutRole;
+      let outBatterId = null;
+
+      if (
+        !requestedOutBatterId &&
+        !["STRIKER", "NON_STRIKER"].includes(requestedOutRole)
+      ) {
         return res.status(400).json({
           ok: false,
-          message: "RUNOUT requires wicket.outRole STRIKER/NON_STRIKER",
+          message:
+            "RUNOUT requires wicket.outBatterId or wicket.outRole STRIKER/NON_STRIKER",
         });
       }
       if (!["STRIKER_END", "NON_STRIKER_END"].includes(newBatterEnd)) {
@@ -712,9 +949,32 @@ export async function postBall(req, res) {
             "RUNOUT requires wicket.newBatterEnd STRIKER_END/NON_STRIKER_END",
         });
       }
+      if (runsOffBat === 4 || runsOffBat === 6) {
+        return res.status(400).json({
+          ok: false,
+          message: "RUNOUT cannot be combined with boundary runs (4/6 off bat)",
+        });
+      }
 
-      const outBatterId =
-        outRole === "STRIKER" ? state.strikerId : state.nonStrikerId;
+      if (requestedOutBatterId) {
+        if (strikerId && requestedOutBatterId === strikerId) {
+          outBatterId = state.strikerId;
+          outRole = "STRIKER";
+        } else if (nonStrikerId && requestedOutBatterId === nonStrikerId) {
+          outBatterId = state.nonStrikerId;
+          outRole = "NON_STRIKER";
+        } else {
+          return res.status(400).json({
+            ok: false,
+            message:
+              "RUNOUT wicket.outBatterId must be current striker or non-striker",
+          });
+        }
+      } else {
+        outBatterId =
+          outRole === "STRIKER" ? state.strikerId : state.nonStrikerId;
+      }
+
       if (!outBatterId) {
         return res.status(400).json({
           ok: false,
@@ -776,15 +1036,17 @@ export async function postBall(req, res) {
   newState = withLiveMetrics(match, newState, records);
   newState = ensureLastOverBowlerForConsumedGirlsOver(newState, records);
 
-  const limitBalls = maxLegalBalls(match);
-  const maleIds = battingMalePlayerIds(match);
-  const maleWickets = countMaleWickets(records, maleIds);
-  const allOut = maleIds.length > 0 && maleWickets >= maleIds.length - 1;
+  const superOver = isSuperOverState(newState);
+  const limitBalls = maxLegalBallsForState(match, newState);
+  const allOut = superOver
+    ? newState.wickets >= superOverWicketLimit(newState)
+    : (() => {
+      const maleIds = battingMalePlayerIds(match);
+      const maleWickets = countMaleWickets(records, maleIds);
+      return maleIds.length > 0 && maleWickets >= maleIds.length - 1;
+    })();
   const ballsDone = limitBalls > 0 && newState.balls >= limitBalls;
-  const targetReached =
-    newState.inningsNo === 2 &&
-    newState.target != null &&
-    newState.runs >= newState.target;
+  const targetReached = newState.target != null && newState.runs >= newState.target;
 
   const inningsEnded = allOut || ballsDone || targetReached;
   const completionReason = completionReasonFromFlags({
@@ -799,7 +1061,7 @@ export async function postBall(req, res) {
 
     const afterSummary = await pushInningsSummary(matchId, toInningsSummary(newState));
 
-    if (newState.inningsNo === 1) {
+    if (!superOver && Number(newState.inningsNo) === 1) {
       let breakState = {
         ...newState,
         strikerId: null,
@@ -829,16 +1091,147 @@ export async function postBall(req, res) {
     }
 
     const summaries = afterSummary.inningsSummaries || [];
-    const i1 = summaries.find((s) => s.inningsNo === 1);
-    const innings1Runs = i1 ? Number(i1.runs) : null;
 
-    const result =
-      innings1Runs == null
-        ? null
-        : withResultSummary(
-          computeResult(match, innings1Runs, newState, records),
-          completionReason,
+    if (!superOver) {
+      const i1 = summaries.find((summary) => Number(summary?.inningsNo) === 1);
+      const innings1Runs = i1 ? Number(i1.runs) : null;
+      const baseResult =
+        innings1Runs == null
+          ? null
+          : computeResult(match, innings1Runs, newState, records);
+
+      if (baseResult?.wonBy === "TIE" || !baseResult?.winnerTeamId) {
+        const firstBattingTeamId = String(
+          newState.battingTeamId ||
+          initialSuperOverFirstBattingTeamId(match, summaries),
         );
+        let breakState = buildSuperOverPendingState(newState, {
+          nextRound: 1,
+          nextSuperOverInningsNo: 1,
+          firstBattingTeamId,
+        });
+        breakState = withLiveMetrics(match, breakState, records);
+
+        const updatedMatch = await setMatchStatusAndState(matchId, {
+          status: "INNINGS_BREAK",
+          currentState: breakState,
+          result: null,
+        });
+
+        emitMatchUpdate(updatedMatch);
+        const dashboard = await buildTournamentDashboard(match.tournamentId);
+        emitTournamentUpdated(match.tournamentId, {
+          changed: "superOverRequired",
+          matchId: String(updatedMatch._id),
+          status: updatedMatch.status,
+          dashboard,
+        });
+
+        return res
+          .status(201)
+          .json({ ok: true, data: { match: updatedMatch, delivery: saved } });
+      }
+
+      const result = withResultSummary(baseResult, completionReason);
+      const updatedMatch = await setMatchStatusAndState(matchId, {
+        status: "COMPLETED",
+        currentState: newState,
+        result,
+      });
+
+      emitMatchUpdate(updatedMatch);
+      const dashboard = await buildTournamentDashboard(match.tournamentId);
+      emitTournamentUpdated(match.tournamentId, {
+        changed: "matchCompleted",
+        matchId: String(updatedMatch._id),
+        status: updatedMatch.status,
+        dashboard,
+      });
+
+      return res
+        .status(201)
+        .json({ ok: true, data: { match: updatedMatch, delivery: saved } });
+    }
+
+    const superOverRound =
+      Number(newState.superOverRound) ||
+      superOverRoundFromInningsNo(newState.inningsNo);
+    const superOverInningsNo =
+      Number(newState.superOverInningsNo) ||
+      superOverInningsNoFromAbsolute(newState.inningsNo);
+    const roundFirstBattingTeamId = resolveRoundFirstBattingTeamId(
+      match,
+      newState.inningsNo,
+      newState,
+      summaries,
+    );
+
+    if (superOverInningsNo === 1) {
+      let breakState = buildSuperOverPendingState(newState, {
+        nextRound: superOverRound,
+        nextSuperOverInningsNo: 2,
+        firstBattingTeamId: roundFirstBattingTeamId,
+      });
+      breakState = withLiveMetrics(match, breakState, records);
+
+      const updatedMatch = await setMatchStatusAndState(matchId, {
+        status: "INNINGS_BREAK",
+        currentState: breakState,
+        result: null,
+      });
+
+      emitMatchUpdate(updatedMatch);
+      const dashboard = await buildTournamentDashboard(match.tournamentId);
+      emitTournamentUpdated(match.tournamentId, {
+        changed: "superOverBreak",
+        matchId: String(updatedMatch._id),
+        status: updatedMatch.status,
+        dashboard,
+      });
+
+      return res
+        .status(201)
+        .json({ ok: true, data: { match: updatedMatch, delivery: saved } });
+    }
+
+    const superResult = computeSuperOverResult(match, summaries, newState);
+    if (!superResult || superResult.wonBy === "TIE" || !superResult.winnerTeamId) {
+      const nextFirstBattingTeamId = String(newState.battingTeamId || "");
+      let breakState = buildSuperOverPendingState(newState, {
+        nextRound: superOverRound + 1,
+        nextSuperOverInningsNo: 1,
+        firstBattingTeamId: nextFirstBattingTeamId,
+      });
+      breakState = withLiveMetrics(match, breakState, records);
+
+      const updatedMatch = await setMatchStatusAndState(matchId, {
+        status: "INNINGS_BREAK",
+        currentState: breakState,
+        result: null,
+      });
+
+      emitMatchUpdate(updatedMatch);
+      const dashboard = await buildTournamentDashboard(match.tournamentId);
+      emitTournamentUpdated(match.tournamentId, {
+        changed: "superOverTied",
+        matchId: String(updatedMatch._id),
+        status: updatedMatch.status,
+        dashboard,
+      });
+
+      return res
+        .status(201)
+        .json({ ok: true, data: { match: updatedMatch, delivery: saved } });
+    }
+
+    const result = withResultSummary(
+      {
+        ...superResult,
+        decidedBySuperOver: true,
+        superOverRound,
+      },
+      completionReason,
+    );
 
     const updatedMatch = await setMatchStatusAndState(matchId, {
       status: "COMPLETED",
@@ -910,15 +1303,24 @@ export async function postUndo(req, res) {
   newState = withLiveMetrics(match, newState, records);
   newState = ensureLastOverBowlerForConsumedGirlsOver(newState, records);
 
-  const limitBalls = maxLegalBalls(match);
-  const maleIds = battingMalePlayerIds(match);
-  const maleWickets = countMaleWickets(records, maleIds);
-  const allOut = maleIds.length > 0 && maleWickets >= maleIds.length - 1;
-  const ballsDone = limitBalls > 0 && newState.balls >= limitBalls;
+  const currentInningsNo = Number(state?.inningsNo || newState?.inningsNo || 1);
+  const superOverContext = currentInningsNo > 2 || !!state?.isSuperOver;
+  const scoredState = superOverContext
+    ? { ...newState, isSuperOver: true, inningsNo: currentInningsNo }
+    : newState;
+
+  const limitBalls = maxLegalBallsForState(match, scoredState);
+  const allOut = superOverContext
+    ? scoredState.wickets >= superOverWicketLimit(scoredState)
+    : (() => {
+      const maleIds = battingMalePlayerIds(match);
+      const maleWickets = countMaleWickets(records, maleIds);
+      return maleIds.length > 0 && maleWickets >= maleIds.length - 1;
+    })();
+  const ballsDone = limitBalls > 0 && scoredState.balls >= limitBalls;
   const targetReached =
-    newState.inningsNo === 2 &&
-    newState.target != null &&
-    newState.runs >= newState.target;
+    scoredState.target != null &&
+    scoredState.runs >= scoredState.target;
 
   const inningsEnded = allOut || ballsDone || targetReached;
   const completionReason = completionReasonFromFlags({
@@ -927,11 +1329,11 @@ export async function postUndo(req, res) {
     targetReached,
   });
 
-  if (newState.inningsNo === 1) {
+  if (Number(scoredState.inningsNo) === 1 && !superOverContext) {
     if (inningsEnded) {
-      await pushInningsSummary(matchId, toInningsSummary(newState));
+      await pushInningsSummary(matchId, toInningsSummary(scoredState));
       let breakState = {
-        ...newState,
+        ...scoredState,
         strikerId: null,
         nonStrikerId: null,
         bowlerId: null,
@@ -957,6 +1359,182 @@ export async function postUndo(req, res) {
     const updated = await setMatchStatusAndState(matchId, {
       status: "LIVE",
       currentState: newState,
+      result: null,
+    });
+    emitMatchUpdate(updated);
+    const dashboard = await buildTournamentDashboard(match.tournamentId);
+    emitTournamentUpdated(match.tournamentId, {
+      changed: "undo",
+      matchId: String(updated._id),
+      status: updated.status,
+      dashboard,
+    });
+    return res.json({ ok: true, data: { removed, match: updated } });
+  }
+
+  if (superOverContext) {
+    const superOverRound = superOverRoundFromInningsNo(currentInningsNo);
+    const superOverInningsNo = superOverInningsNoFromAbsolute(currentInningsNo);
+    const summariesBefore = match.inningsSummaries || [];
+    const roundFirstBattingTeamId = resolveRoundFirstBattingTeamId(
+      match,
+      currentInningsNo,
+      scoredState,
+      summariesBefore,
+    );
+
+    if (records.length === 0) {
+      await removeInningsSummary(matchId, currentInningsNo);
+
+      let breakState = buildSuperOverPendingState(
+        {
+          ...scoredState,
+          inningsNo: currentInningsNo,
+          superOverRound,
+          superOverInningsNo,
+          superOverFirstBattingTeamId: roundFirstBattingTeamId,
+        },
+        {
+          nextRound: superOverRound,
+          nextSuperOverInningsNo: superOverInningsNo,
+          firstBattingTeamId: roundFirstBattingTeamId,
+        },
+      );
+      breakState = withLiveMetrics(match, breakState, records);
+
+      const updated = await setMatchStatusAndState(matchId, {
+        status: "INNINGS_BREAK",
+        currentState: breakState,
+        result: null,
+      });
+      emitMatchUpdate(updated);
+      const dashboard = await buildTournamentDashboard(match.tournamentId);
+      emitTournamentUpdated(match.tournamentId, {
+        changed: "undo",
+        matchId: String(updated._id),
+        status: updated.status,
+        dashboard,
+      });
+      return res.json({ ok: true, data: { removed, match: updated } });
+    }
+
+    if (inningsEnded) {
+      const afterSummary = await pushInningsSummary(
+        matchId,
+        toInningsSummary({
+          ...scoredState,
+          inningsNo: currentInningsNo,
+          isSuperOver: true,
+          superOverRound,
+          superOverInningsNo,
+          superOverFirstBattingTeamId: roundFirstBattingTeamId,
+        }),
+      );
+      const summaries = afterSummary.inningsSummaries || [];
+
+      if (superOverInningsNo === 1) {
+        let breakState = buildSuperOverPendingState(scoredState, {
+          nextRound: superOverRound,
+          nextSuperOverInningsNo: 2,
+          firstBattingTeamId: roundFirstBattingTeamId,
+        });
+        breakState = withLiveMetrics(match, breakState, records);
+
+        const updated = await setMatchStatusAndState(matchId, {
+          status: "INNINGS_BREAK",
+          currentState: breakState,
+          result: null,
+        });
+        emitMatchUpdate(updated);
+        const dashboard = await buildTournamentDashboard(match.tournamentId);
+        emitTournamentUpdated(match.tournamentId, {
+          changed: "undo",
+          matchId: String(updated._id),
+          status: updated.status,
+          dashboard,
+        });
+        return res.json({ ok: true, data: { removed, match: updated } });
+      }
+
+      const superResult = computeSuperOverResult(match, summaries, {
+        ...scoredState,
+        inningsNo: currentInningsNo,
+        isSuperOver: true,
+        superOverRound,
+        superOverInningsNo,
+      });
+
+      if (!superResult || superResult.wonBy === "TIE" || !superResult.winnerTeamId) {
+        const nextFirstBattingTeamId = String(scoredState.battingTeamId || "");
+        let breakState = buildSuperOverPendingState(scoredState, {
+          nextRound: superOverRound + 1,
+          nextSuperOverInningsNo: 1,
+          firstBattingTeamId: nextFirstBattingTeamId,
+        });
+        breakState = withLiveMetrics(match, breakState, records);
+
+        const updated = await setMatchStatusAndState(matchId, {
+          status: "INNINGS_BREAK",
+          currentState: breakState,
+          result: null,
+        });
+        emitMatchUpdate(updated);
+        const dashboard = await buildTournamentDashboard(match.tournamentId);
+        emitTournamentUpdated(match.tournamentId, {
+          changed: "undo",
+          matchId: String(updated._id),
+          status: updated.status,
+          dashboard,
+        });
+        return res.json({ ok: true, data: { removed, match: updated } });
+      }
+
+      const result = withResultSummary(
+        {
+          ...superResult,
+          decidedBySuperOver: true,
+          superOverRound,
+        },
+        completionReason,
+      );
+
+      const updated = await setMatchStatusAndState(matchId, {
+        status: "COMPLETED",
+        currentState: {
+          ...scoredState,
+          inningsNo: currentInningsNo,
+          isSuperOver: true,
+          superOverRound,
+          superOverInningsNo,
+          superOverFirstBattingTeamId: roundFirstBattingTeamId,
+        },
+        result,
+      });
+      emitMatchUpdate(updated);
+      const dashboard = await buildTournamentDashboard(match.tournamentId);
+      emitTournamentUpdated(match.tournamentId, {
+        changed: "undo",
+        matchId: String(updated._id),
+        status: updated.status,
+        dashboard,
+      });
+      return res.json({ ok: true, data: { removed, match: updated } });
+    }
+
+    await removeInningsSummary(matchId, currentInningsNo);
+    const updated = await setMatchStatusAndState(matchId, {
+      status: "LIVE",
+      currentState: {
+        ...scoredState,
+        inningsNo: currentInningsNo,
+        isSuperOver: true,
+        awaitingSuperOverStart: false,
+        superOverRound,
+        superOverInningsNo,
+        superOverFirstBattingTeamId: roundFirstBattingTeamId,
+        maxWickets: superOverWicketLimit(scoredState),
+        maxBalls: Number(scoredState?.ballsPerOver || match?.ballsPerOver || 6),
+      },
       result: null,
     });
     emitMatchUpdate(updated);
@@ -1012,21 +1590,48 @@ export async function postUndo(req, res) {
   }
 
   if (inningsEnded) {
-    const afterSummary = await pushInningsSummary(matchId, toInningsSummary(newState));
+    const afterSummary = await pushInningsSummary(matchId, toInningsSummary(scoredState));
     const summaries = afterSummary.inningsSummaries || [];
-    const i1 = summaries.find((s) => s.inningsNo === 1);
+    const i1 = summaries.find((s) => Number(s.inningsNo) === 1);
     const innings1Runs = i1 ? Number(i1.runs) : null;
-    const result =
+    const baseResult =
       innings1Runs == null
         ? null
-        : withResultSummary(
-          computeResult(match, innings1Runs, newState, records),
-          completionReason,
-        );
+        : computeResult(match, innings1Runs, scoredState, records);
+
+    if (baseResult?.wonBy === "TIE" || !baseResult?.winnerTeamId) {
+      const firstBattingTeamId = String(
+        scoredState.battingTeamId ||
+        initialSuperOverFirstBattingTeamId(match, summaries),
+      );
+      let breakState = buildSuperOverPendingState(scoredState, {
+        nextRound: 1,
+        nextSuperOverInningsNo: 1,
+        firstBattingTeamId,
+      });
+      breakState = withLiveMetrics(match, breakState, records);
+
+      const updated = await setMatchStatusAndState(matchId, {
+        status: "INNINGS_BREAK",
+        currentState: breakState,
+        result: null,
+      });
+      emitMatchUpdate(updated);
+      const dashboard = await buildTournamentDashboard(match.tournamentId);
+      emitTournamentUpdated(match.tournamentId, {
+        changed: "undo",
+        matchId: String(updated._id),
+        status: updated.status,
+        dashboard,
+      });
+      return res.json({ ok: true, data: { removed, match: updated } });
+    }
+
+    const result = withResultSummary(baseResult, completionReason);
 
     const updated = await setMatchStatusAndState(matchId, {
       status: "COMPLETED",
-      currentState: newState,
+      currentState: scoredState,
       result,
     });
     emitMatchUpdate(updated);
@@ -1043,7 +1648,7 @@ export async function postUndo(req, res) {
   await removeInningsSummary(matchId, 2);
   const updated = await setMatchStatusAndState(matchId, {
     status: "LIVE",
-    currentState: newState,
+    currentState: scoredState,
     result: null,
   });
   emitMatchUpdate(updated);

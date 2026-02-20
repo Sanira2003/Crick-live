@@ -261,8 +261,33 @@ export function groupBallBubblesByOver(
   const overs: BallBubble[][] = [[]];
   let overIndex = 0;
   let legalInOver = 0;
+  let sawGirlsPhase = false;
+  let girlsLegalBalls = 0;
+  let appliedGirlsConsumedOffset = false;
 
   for (const delivery of deliveries || []) {
+    const phase = String(delivery.phase || "");
+    if (phase === "GIRLS") {
+      sawGirlsPhase = true;
+    }
+
+    // Girls-over can end early after two wickets, consuming remaining legal balls.
+    // Those consumed balls are not stored as deliveries, so apply the missing
+    // legal-ball offset when the first BOYS delivery arrives.
+    if (
+      !appliedGirlsConsumedOffset &&
+      sawGirlsPhase &&
+      phase === "BOYS" &&
+      girlsLegalBalls < bpo
+    ) {
+      legalInOver += bpo - girlsLegalBalls;
+      if (legalInOver >= bpo) {
+        overIndex += Math.floor(legalInOver / bpo);
+        legalInOver = legalInOver % bpo;
+      }
+      appliedGirlsConsumedOffset = true;
+    }
+
     const bubble = toBallBubble(delivery);
     if (!bubble) continue;
 
@@ -272,6 +297,9 @@ export function groupBallBubblesByOver(
     overs[overIndex].push(bubble);
 
     if (bubble.legal) {
+      if (!appliedGirlsConsumedOffset && phase === "GIRLS") {
+        girlsLegalBalls += 1;
+      }
       legalInOver += 1;
       if (legalInOver >= bpo) {
         legalInOver = 0;

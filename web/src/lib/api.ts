@@ -300,6 +300,14 @@ export function startInnings2(matchId: string, input: { strikerId: string; nonSt
   });
 }
 
+export function startSuperOver(matchId: string, input: { strikerId: string; nonStrikerId: string; bowlerId: string }) {
+  return request<Match>(`/matches/${matchId}/start-super-over`, {
+    method: "POST",
+    body: input,
+    auth: true,
+  });
+}
+
 export function postBall(matchId: string, input: {
   runsOffBat: number;
   overthrowRuns?: number;
@@ -310,6 +318,7 @@ export function postBall(matchId: string, input: {
   };
   wicket?: {
     kind: "BOWLED" | "CAUGHT" | "STUMPED" | "RUNOUT" | "HIT_WICKET" | "LBW";
+    outBatterId?: string;
     outRole?: "STRIKER" | "NON_STRIKER";
     newBatterEnd?: "STRIKER_END" | "NON_STRIKER_END";
   } | null;

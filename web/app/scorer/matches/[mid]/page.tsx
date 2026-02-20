@@ -8,7 +8,7 @@ import { ArrowLeft, RotateCcw, Save, Undo2 } from "lucide-react";
 import toast from "react-hot-toast";
 import { useRequireScorerAuth } from "@/hooks/useAdminAuth";
 import { useMatchBundle, useMatchDeliveries } from "@/hooks/useData";
-import { postBall, setBatter, setBowler, startInnings2, undoBall } from "@/src/lib/api";
+import { postBall, setBatter, setBowler, startInnings2, startSuperOver, undoBall } from "@/src/lib/api";
 import {
   computeMatchPlayerStats,
   computeRequiredRunRate,
@@ -16,6 +16,7 @@ import {
   formatOversFromBalls,
   groupBallBubblesByOver,
   playerName,
+  teamById,
   teamName,
 } from "@/src/lib/cricket";
 import { queryKeys } from "@/src/lib/query-keys";
@@ -34,7 +35,8 @@ function renderResultLine(match: Match | undefined, teams: Team[]): string {
   if (!result) return "Result pending";
   if (result.wonBy === "TIE") return "Match tied";
   const winner = result.winnerTeamId ? teamName(teams, result.winnerTeamId) : "Winner";
-  return `${winner} won by ${result.margin} ${result.wonBy === "RUNS" ? "runs" : "wickets"}`;
+  const line = `${winner} won by ${result.margin} ${result.wonBy === "RUNS" ? "runs" : "wickets"}`;
+  return result.decidedBySuperOver ? `${line} (Super Over)` : line;
 }
 
 export default function ScorerMatchPage() {
@@ -54,11 +56,17 @@ export default function ScorerMatchPage() {
   const { data: innings1Balls = [] } = useMatchDeliveries(matchId, 1, false);
   const { data: innings2Balls = [] } = useMatchDeliveries(matchId, 2, false);
 
-  const [runoutRole, setRunoutRole] = useState<"STRIKER" | "NON_STRIKER">("STRIKER");
+  const [runoutOutBatterId, setRunoutOutBatterId] = useState("");
   const [runoutNewEnd, setRunoutNewEnd] = useState<"STRIKER_END" | "NON_STRIKER_END">("STRIKER_END");
+  const [runoutWithNextBall, setRunoutWithNextBall] = useState(false);
   const [nextBatterId, setNextBatterId] = useState("");
   const [nextBowlerId, setNextBowlerId] = useState("");
   const [innings2Start, setInnings2Start] = useState({
+    strikerId: "",
+    nonStrikerId: "",
+    bowlerId: "",
+  });
+  const [superOverStart, setSuperOverStart] = useState({
     strikerId: "",
     nonStrikerId: "",
     bowlerId: "",
@@ -236,6 +244,37 @@ export default function ScorerMatchPage() {
     () => bowlingPhasePlayers.filter((playerId) => playerId !== disallowedBowlerId),
     [bowlingPhasePlayers, disallowedBowlerId],
   );
+  const runoutOutBatterOptions = useMemo(() => {
+    const options: Array<{
+      playerId: string;
+      outRole: "STRIKER" | "NON_STRIKER";
+      label: string;
+    }> = [];
+    const used = new Set<string>();
+
+    const strikerId = currentState?.strikerId ? String(currentState.strikerId) : "";
+    const nonStrikerId = currentState?.nonStrikerId ? String(currentState.nonStrikerId) : "";
+
+    if (strikerId && !used.has(strikerId)) {
+      options.push({
+        playerId: strikerId,
+        outRole: "STRIKER",
+        label: `${playerName(teams, strikerId)} (Striker)`,
+      });
+      used.add(strikerId);
+    }
+
+    if (nonStrikerId && !used.has(nonStrikerId)) {
+      options.push({
+        playerId: nonStrikerId,
+        outRole: "NON_STRIKER",
+        label: `${playerName(teams, nonStrikerId)} (Non-striker)`,
+      });
+      used.add(nonStrikerId);
+    }
+
+    return options;
+  }, [currentState?.strikerId, currentState?.nonStrikerId, teams]);
 
   useEffect(() => {
     if (!currentState?.awaiting) {
@@ -258,6 +297,18 @@ export default function ScorerMatchPage() {
       setNextBowlerId(next);
     }
   }, [currentState?.awaitingBowler, selectableBowlers]);
+
+  useEffect(() => {
+    if (runoutOutBatterOptions.length === 0) {
+      if (runoutOutBatterId) {
+        setRunoutOutBatterId("");
+      }
+      return;
+    }
+    if (!runoutOutBatterOptions.some((option) => option.playerId === runoutOutBatterId)) {
+      setRunoutOutBatterId(runoutOutBatterOptions[0].playerId);
+    }
+  }, [runoutOutBatterOptions, runoutOutBatterId]);
 
   useEffect(() => {
     if (!match || match.status !== "INNINGS_BREAK" || !match.innings) return;
@@ -299,17 +350,87 @@ export default function ScorerMatchPage() {
     await Promise.all(jobs);
   }
 
-  async function runAction(label: string, action: () => Promise<unknown>, successMessage = "Saved") {
+  async function runAction(
+    label: string,
+    action: () => Promise<unknown>,
+    successMessage = "Saved",
+    options?: { onSuccess?: () => void },
+  ) {
     const loading = toast.loading(label);
     try {
       await action();
       toast.success(successMessage);
       await refreshAll();
+      if (options?.onSuccess) {
+        options.onSuccess();
+      }
     } catch (requestError) {
       toast.error(requestError instanceof Error ? requestError.message : "Action failed");
     } finally {
       toast.dismiss(loading);
     }
+  }
+
+  function optionalRunoutWicket(runsOffBat: number): {
+    ok: boolean;
+    wicket:
+      | null
+      | {
+          kind: "RUNOUT";
+          outBatterId: string;
+          outRole: "STRIKER" | "NON_STRIKER";
+          newBatterEnd: "STRIKER_END" | "NON_STRIKER_END";
+        };
+  } {
+    return buildRunoutWicket(runsOffBat, true);
+  }
+
+  function buildRunoutWicket(
+    runsOffBat: number,
+    requireToggle: boolean,
+  ): {
+    ok: boolean;
+    wicket:
+      | null
+      | {
+          kind: "RUNOUT";
+          outBatterId: string;
+          outRole: "STRIKER" | "NON_STRIKER";
+          newBatterEnd: "STRIKER_END" | "NON_STRIKER_END";
+        };
+  } {
+    if (requireToggle && !runoutWithNextBall) {
+      return { ok: true, wicket: null };
+    }
+    if (!currentState) {
+      toast.error("Match state is missing");
+      return { ok: false, wicket: null };
+    }
+    if (runsOffBat === 4 || runsOffBat === 6) {
+      toast.error("Runout cannot be combined with boundary runs (4/6 off bat)");
+      return { ok: false, wicket: null };
+    }
+    if (!runoutOutBatterId) {
+      toast.error("Select out batter for runout");
+      return { ok: false, wicket: null };
+    }
+    const outSelection = runoutOutBatterOptions.find(
+      (option) => option.playerId === runoutOutBatterId,
+    );
+    if (!outSelection) {
+      toast.error("Selected out batter is not active on field");
+      return { ok: false, wicket: null };
+    }
+
+    return {
+      ok: true,
+      wicket: {
+        kind: "RUNOUT",
+        outBatterId: runoutOutBatterId,
+        outRole: outSelection.outRole,
+        newBatterEnd: runoutNewEnd,
+      },
+    };
   }
 
   function guardCanBall(): boolean {
@@ -338,72 +459,111 @@ export default function ScorerMatchPage() {
 
   function scoreRuns(runsOffBat: number) {
     if (!guardCanBall()) return;
+    const runout = optionalRunoutWicket(runsOffBat);
+    if (!runout.ok) return;
     runAction(
-      "Scoring ball...",
+      runout.wicket ? "Scoring runout ball..." : "Scoring ball...",
       () =>
         postBall(matchId, {
           runsOffBat,
           extras: { type: "NONE", base: 0, runs: 0 },
-          wicket: null,
+          wicket: runout.wicket,
         }),
-      `Added ${runsOffBat} run${runsOffBat === 1 ? "" : "s"}`,
+      runout.wicket
+        ? `Runout + ${runsOffBat} run${runsOffBat === 1 ? "" : "s"} added`
+        : `Added ${runsOffBat} run${runsOffBat === 1 ? "" : "s"}`,
+      runout.wicket
+        ? {
+            onSuccess: () => setRunoutWithNextBall(false),
+          }
+        : undefined,
     );
   }
 
   function scoreWide(extraRuns: number) {
     if (!guardCanBall()) return;
+    const runout = optionalRunoutWicket(0);
+    if (!runout.ok) return;
     runAction(
-      "Scoring wide...",
+      runout.wicket ? "Scoring runout wide..." : "Scoring wide...",
       () =>
         postBall(matchId, {
           runsOffBat: 0,
           extras: { type: "WIDE", base: 1, runs: extraRuns },
-          wicket: null,
+          wicket: runout.wicket,
         }),
-      "Wide added",
+      runout.wicket ? "Wide + runout added" : "Wide added",
+      runout.wicket
+        ? {
+            onSuccess: () => setRunoutWithNextBall(false),
+          }
+        : undefined,
     );
   }
 
   function scoreNoBall(runsOffBat: number) {
     if (!guardCanBall()) return;
+    const runout = optionalRunoutWicket(runsOffBat);
+    if (!runout.ok) return;
     runAction(
-      "Scoring no-ball...",
+      runout.wicket ? "Scoring runout no-ball..." : "Scoring no-ball...",
       () =>
         postBall(matchId, {
           runsOffBat,
           extras: { type: "NOBALL", base: 1, runs: 0 },
-          wicket: null,
+          wicket: runout.wicket,
         }),
-      "No-ball added",
+      runout.wicket ? "No-ball + runout added" : "No-ball added",
+      runout.wicket
+        ? {
+            onSuccess: () => setRunoutWithNextBall(false),
+          }
+        : undefined,
     );
   }
 
   function scoreBye(runs: number, type: "BYE" | "LEG_BYE") {
     if (!guardCanBall()) return;
+    const runout = optionalRunoutWicket(0);
+    if (!runout.ok) return;
     runAction(
-      "Scoring extras...",
+      runout.wicket ? "Scoring extras + runout..." : "Scoring extras...",
       () =>
         postBall(matchId, {
           runsOffBat: 0,
           extras: { type, base: 0, runs },
-          wicket: null,
+          wicket: runout.wicket,
         }),
-      `${type === "BYE" ? "Bye" : "Leg bye"} added`,
+      runout.wicket
+        ? `${type === "BYE" ? "Bye" : "Leg bye"} + runout added`
+        : `${type === "BYE" ? "Bye" : "Leg bye"} added`,
+      runout.wicket
+        ? {
+            onSuccess: () => setRunoutWithNextBall(false),
+          }
+        : undefined,
     );
   }
 
   function scoreWicket(kind: WicketKind) {
     if (!guardCanBall()) return;
-    const wicket =
-      kind === "RUNOUT"
-        ? {
-            kind,
-            outRole: runoutRole,
-            newBatterEnd: runoutNewEnd,
-          }
-        : {
-            kind,
-          };
+
+    if (kind === "RUNOUT") {
+      const runout = buildRunoutWicket(0, false);
+      if (!runout.ok || !runout.wicket) return;
+
+      runAction(
+        "Scoring wicket...",
+        () =>
+          postBall(matchId, {
+            runsOffBat: 0,
+            extras: { type: "NONE", base: 0, runs: 0 },
+            wicket: runout.wicket,
+          }),
+        `${kind} recorded`,
+      );
+      return;
+    }
 
     runAction(
       "Scoring wicket...",
@@ -411,7 +571,9 @@ export default function ScorerMatchPage() {
         postBall(matchId, {
           runsOffBat: 0,
           extras: { type: "NONE", base: 0, runs: 0 },
-          wicket,
+          wicket: {
+            kind,
+          },
         }),
       `${kind} recorded`,
     );
@@ -513,17 +675,64 @@ export default function ScorerMatchPage() {
     );
   }
 
+  function onStartSuperOver() {
+    if (!match || match.status !== "INNINGS_BREAK") {
+      toast.error("Match is not in innings break");
+      return;
+    }
+    if (!currentState?.awaitingSuperOverStart) {
+      toast.error("Super over is not pending");
+      return;
+    }
+    if (
+      !superOverStart.strikerId ||
+      !superOverStart.nonStrikerId ||
+      !superOverStart.bowlerId
+    ) {
+      toast.error("Select striker, non-striker and bowler");
+      return;
+    }
+    if (superOverStart.strikerId === superOverStart.nonStrikerId) {
+      toast.error("Striker and non-striker must be different");
+      return;
+    }
+    if (
+      !superOverBattingOptions.includes(superOverStart.strikerId) ||
+      !superOverBattingOptions.includes(superOverStart.nonStrikerId)
+    ) {
+      toast.error("Selected batters are not valid for this super over innings");
+      return;
+    }
+    if (!superOverBowlingOptions.includes(superOverStart.bowlerId)) {
+      toast.error("Selected bowler is not valid for this super over innings");
+      return;
+    }
+
+    runAction(
+      "Starting super over...",
+      () =>
+        startSuperOver(matchId, {
+          strikerId: superOverStart.strikerId,
+          nonStrikerId: superOverStart.nonStrikerId,
+          bowlerId: superOverStart.bowlerId,
+        }),
+      `Super over R${superOverRound} innings ${superOverInningsNo} started`,
+    );
+  }
+
   const ballsPerOver = currentState?.ballsPerOver || match?.ballsPerOver || 6;
   const maxBalls = (match?.overs || 0) * ballsPerOver;
   const balls = currentState?.balls || 0;
   const runs = currentState?.runs || 0;
   const target = currentState?.target ?? null;
   const ballsRemaining = currentState?.ballsRemaining ?? Math.max(maxBalls - balls, 0);
-  const runsNeeded = currentState?.runsNeeded ?? (target ? Math.max(target - runs, 0) : null);
+  const runsNeeded = currentState?.runsNeeded ?? (target != null ? Math.max(target - runs, 0) : null);
   const currentRR = currentState?.currentRR ?? computeRunRate(runs, balls, ballsPerOver);
   const requiredRR =
     currentState?.requiredRR ??
-    (runsNeeded != null ? computeRequiredRunRate(runsNeeded, ballsRemaining, ballsPerOver) : null);
+    (target != null && runsNeeded != null
+      ? computeRequiredRunRate(runsNeeded, ballsRemaining, ballsPerOver)
+      : null);
   const scoringDisabled =
     match?.status !== "LIVE" || !!currentState?.awaiting || !!currentState?.awaitingBowler;
   const activeBowlerId = String(currentState?.bowlerId || "");
@@ -565,6 +774,51 @@ export default function ScorerMatchPage() {
       String(id),
     );
   }, [match?.innings, match?.girlsOverEnabled]);
+  const superOverRound = Number(currentState?.superOverRound || 1);
+  const superOverInningsNo = Number(currentState?.superOverInningsNo || 1);
+  const superOverFirstBattingTeamId = String(
+    currentState?.superOverFirstBattingTeamId ||
+    match?.inningsSummaries?.find((summary) => Number(summary.inningsNo) === 2)?.battingTeamId ||
+    "",
+  );
+  const superOverSecondBattingTeamId =
+    superOverFirstBattingTeamId === String(match?.teamAId || "")
+      ? String(match?.teamBId || "")
+      : String(match?.teamAId || "");
+  const superOverBattingTeamId =
+    superOverInningsNo === 1 ? superOverFirstBattingTeamId : superOverSecondBattingTeamId;
+  const superOverBowlingTeamId =
+    superOverInningsNo === 1 ? superOverSecondBattingTeamId : superOverFirstBattingTeamId;
+  const superOverBattingOptions = useMemo(
+    () =>
+      (teamById(teams, superOverBattingTeamId)?.players || []).map((player) =>
+        String(player._id),
+      ),
+    [teams, superOverBattingTeamId],
+  );
+  const superOverBowlingOptions = useMemo(
+    () =>
+      (teamById(teams, superOverBowlingTeamId)?.players || []).map((player) =>
+        String(player._id),
+      ),
+    [teams, superOverBowlingTeamId],
+  );
+
+  useEffect(() => {
+    if (!match || match.status !== "INNINGS_BREAK" || !currentState?.awaitingSuperOverStart) {
+      return;
+    }
+    setSuperOverStart({
+      strikerId: superOverBattingOptions[0] || "",
+      nonStrikerId: superOverBattingOptions[1] || "",
+      bowlerId: superOverBowlingOptions[0] || "",
+    });
+  }, [
+    match,
+    currentState?.awaitingSuperOverStart,
+    superOverBattingOptions,
+    superOverBowlingOptions,
+  ]);
 
   if (!ready) {
     return <main className="app-shell">Checking scorer auth...</main>;
@@ -653,7 +907,56 @@ export default function ScorerMatchPage() {
         </section>
       ) : null}
 
-      {match?.status === "INNINGS_BREAK" ? (
+      {match?.status === "INNINGS_BREAK" && currentState?.awaitingSuperOverStart ? (
+        <section className="mt-4 glass-card">
+          <h2 className="section-title">Start Super Over</h2>
+          <p className="subtle mt-1">
+            Round {superOverRound}, innings {superOverInningsNo}. Any batter can bat. Innings ends at 2 wickets or{" "}
+            {match.ballsPerOver} balls.
+          </p>
+          <div className="mt-3 grid gap-3 md:grid-cols-3">
+            <select
+              className="select"
+              value={superOverStart.strikerId}
+              onChange={(event) => setSuperOverStart((prev) => ({ ...prev, strikerId: event.target.value }))}
+            >
+              {superOverBattingOptions.map((playerId) => (
+                <option key={`so-striker-${playerId}`} value={playerId}>
+                  {playerName(teams, playerId)}
+                </option>
+              ))}
+            </select>
+            <select
+              className="select"
+              value={superOverStart.nonStrikerId}
+              onChange={(event) => setSuperOverStart((prev) => ({ ...prev, nonStrikerId: event.target.value }))}
+            >
+              {superOverBattingOptions.map((playerId) => (
+                <option key={`so-non-${playerId}`} value={playerId}>
+                  {playerName(teams, playerId)}
+                </option>
+              ))}
+            </select>
+            <select
+              className="select"
+              value={superOverStart.bowlerId}
+              onChange={(event) => setSuperOverStart((prev) => ({ ...prev, bowlerId: event.target.value }))}
+            >
+              {superOverBowlingOptions.map((playerId) => (
+                <option key={`so-bowler-${playerId}`} value={playerId}>
+                  {playerName(teams, playerId)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <button className="btn btn-primary mt-3" onClick={onStartSuperOver}>
+            <Save className="h-4 w-4" />
+            Start Super Over
+          </button>
+        </section>
+      ) : null}
+
+      {match?.status === "INNINGS_BREAK" && !currentState?.awaitingSuperOverStart ? (
         <section className="mt-4 glass-card">
           <h2 className="section-title">Start Innings 2</h2>
           <p className="subtle mt-1">
@@ -711,7 +1014,16 @@ export default function ScorerMatchPage() {
                   {currentState.runs}/{currentState.wickets}
                 </h2>
                 <p className="subtle mt-1">Overs {formatOversFromBalls(currentState.balls, currentState.ballsPerOver)}</p>
+                <p className="subtle mt-1">
+                  Batting: {teamName(teams, currentState.battingTeamId)} | Bowling:{" "}
+                  {teamName(teams, currentState.bowlingTeamId)}
+                </p>
                 <p className="subtle mt-1">Phase {currentState.phase}</p>
+                {currentState.isSuperOver ? (
+                  <p className="subtle mt-1">
+                    Super Over R{currentState.superOverRound || 1} Innings {currentState.superOverInningsNo || 1}
+                  </p>
+                ) : null}
               </div>
               <div className="space-y-1 text-right">
                 <p className="text-sm">
@@ -731,7 +1043,7 @@ export default function ScorerMatchPage() {
                   {`${bowlerFigure.overs}-${bowlerFigure.runsConceded}-${bowlerFigure.wickets}`}
                 </p>
                 <p className="subtle">RR {currentRR.toFixed(2)}</p>
-                {currentState.inningsNo === 2 && target ? (
+                {target != null ? (
                   <p className="subtle">
                     Target {target} | Need {runsNeeded ?? 0} from {ballsRemaining} balls
                     {requiredRR != null ? ` | RRR ${requiredRR.toFixed(2)}` : ""}
@@ -862,14 +1174,31 @@ export default function ScorerMatchPage() {
                   </button>
                 </div>
 
+                <label className="mt-3 flex items-center gap-2 text-sm text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={runoutWithNextBall}
+                    disabled={scoringDisabled}
+                    onChange={(event) => setRunoutWithNextBall(event.target.checked)}
+                  />
+                  Add RUNOUT to next scoring ball
+                </label>
+                <p className="subtle mt-1">
+                  Works with runs/wide/no-ball/byes/leg-byes. Not allowed with 4/6 off bat.
+                </p>
+
                 <div className="mt-3 grid gap-2 md:grid-cols-2">
                   <select
                     className="select"
-                    value={runoutRole}
-                    onChange={(event) => setRunoutRole(event.target.value as "STRIKER" | "NON_STRIKER")}
+                    value={runoutOutBatterId}
+                    onChange={(event) => setRunoutOutBatterId(event.target.value)}
                   >
-                    <option value="STRIKER">Out Role: STRIKER</option>
-                    <option value="NON_STRIKER">Out Role: NON_STRIKER</option>
+                    <option value="">Out Batter</option>
+                    {runoutOutBatterOptions.map((option) => (
+                      <option key={option.playerId} value={option.playerId}>
+                        {option.label}
+                      </option>
+                    ))}
                   </select>
                   <select
                     className="select"

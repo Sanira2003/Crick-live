@@ -6,6 +6,7 @@ import { computeLiveStateMetrics } from "../stats/liveState.service.js";
 import {
   collectBattedPlayerIds,
   eligibleBattersForPhase,
+  inningsGenderBuckets,
   PHASE_BOYS,
 } from "../utils/girlsOver.js";
 
@@ -72,11 +73,17 @@ export async function postSetBatter(req, res) {
   }
 
   const phase = state.phase || PHASE_BOYS;
-  const phaseEligible = eligibleBattersForPhase(match, phase);
+  const buckets = inningsGenderBuckets(match?.innings);
+  const phaseEligible = state.isSuperOver
+    ? buckets.battingPlayerIds
+    : eligibleBattersForPhase(match, phase);
   if (!phaseEligible.includes(String(batterId))) {
     return res.status(400).json({
       ok: false,
       message:
+        state.isSuperOver
+          ? "Batter must be from batting squad"
+          :
         phase === "GIRLS"
           ? "Only girls can bat in GIRLS phase"
           : "Only boys can bat in BOYS phase",
@@ -90,15 +97,17 @@ export async function postSetBatter(req, res) {
   }
 
   const records = await listDeliveries(matchId, state.inningsNo);
-  const battedSet = collectBattedPlayerIds({
-    records,
-    starts: match.innings?.starts?.[state.inningsNo],
-  });
-  if (battedSet.has(String(batterId))) {
-    return res.status(400).json({
-      ok: false,
-      message: "Batter has already batted in this innings",
+  if (!state.isSuperOver) {
+    const battedSet = collectBattedPlayerIds({
+      records,
+      starts: match.innings?.starts?.[state.inningsNo],
     });
+    if (battedSet.has(String(batterId))) {
+      return res.status(400).json({
+        ok: false,
+        message: "Batter has already batted in this innings",
+      });
+    }
   }
 
   const outIds = new Set((state.outBatterIds || []).map((id) => String(id)));

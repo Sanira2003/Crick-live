@@ -108,11 +108,11 @@ export default function MatchViewerPage() {
   const target = match?.currentState?.target ?? null;
   const ballsLimit = (match?.overs || 0) * ballsPerOver;
   const ballsLeft = match?.currentState?.ballsRemaining ?? Math.max(ballsLimit - balls, 0);
-  const runsNeeded = match?.currentState?.runsNeeded ?? (target ? Math.max(target - runs, 0) : 0);
+  const runsNeeded = match?.currentState?.runsNeeded ?? (target != null ? Math.max(target - runs, 0) : 0);
   const rr = match?.currentState?.currentRR ?? computeRunRate(runs, balls, ballsPerOver);
   const requiredRr =
     match?.currentState?.requiredRR ??
-    (target ? computeRequiredRunRate(runsNeeded, ballsLeft, ballsPerOver) : null);
+    (target != null ? computeRequiredRunRate(runsNeeded, ballsLeft, ballsPerOver) : null);
   const overBubbles = useMemo(
     () => groupBallBubblesByOver(deliveries.filter((record) => record.kind === "BALL"), ballsPerOver),
     [deliveries, ballsPerOver],
@@ -188,10 +188,14 @@ export default function MatchViewerPage() {
                   {runs}/{wickets}
                 </h2>
                 <p className="subtle mt-1">Overs {oversText}</p>
+                <p className="subtle mt-1">
+                  Batting: {teamName(teams, match.currentState.battingTeamId)} | Bowling:{" "}
+                  {teamName(teams, match.currentState.bowlingTeamId)}
+                </p>
               </div>
               <div className="space-y-1 text-right">
                 <p className="subtle">RR {rr.toFixed(2)}</p>
-                {match.currentState.inningsNo === 2 && target ? (
+                {target != null ? (
                   <p className="subtle">
                     Target {target} | Need {runsNeeded} from {ballsLeft} balls
                     {requiredRr != null ? ` | RRR ${requiredRr.toFixed(2)}` : ""}

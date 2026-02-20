@@ -64,7 +64,7 @@ export interface MatchLastBall {
 }
 
 export interface MatchCurrentState {
-  inningsNo: 1 | 2;
+  inningsNo: number;
   phase: "GIRLS" | "BOYS";
   girlsOverEnabled: boolean;
   girlsPhaseBallsConsumed?: number;
@@ -85,6 +85,13 @@ export interface MatchCurrentState {
   bowlerSetAtBall: number;
   outBatterIds?: string[];
   lastOverBowlerId?: string | null;
+  isSuperOver?: boolean;
+  awaitingSuperOverStart?: boolean;
+  superOverRound?: number;
+  superOverInningsNo?: number;
+  superOverFirstBattingTeamId?: string;
+  maxWickets?: number;
+  maxBalls?: number;
   currentRR?: number;
   requiredRR?: number | null;
   runsNeeded?: number | null;
@@ -116,7 +123,7 @@ export interface MatchCurrentState {
 }
 
 export interface MatchInningsConfig {
-  current: 1 | 2;
+  current: number;
   battingTeamId: string;
   bowlingTeamId: string;
   battingPlayerIds: string[];
@@ -137,13 +144,16 @@ export interface MatchInningsConfig {
 }
 
 export interface InningsSummary {
-  inningsNo: 1 | 2;
+  inningsNo: number;
   battingTeamId: string;
   bowlingTeamId: string;
   runs: number;
   wickets: number;
   balls: number;
   ballsPerOver: number;
+  isSuperOver?: boolean;
+  superOverRound?: number;
+  superOverInningsNo?: number;
   endedAt?: string;
 }
 
@@ -153,6 +163,8 @@ export interface MatchResult {
   margin: number;
   completionReason?: string;
   resultText?: string | null;
+  decidedBySuperOver?: boolean;
+  superOverRound?: number;
 }
 
 export interface Match {
@@ -233,7 +245,7 @@ export interface DeliveryRecord {
   _id: string;
   kind: "BALL" | "SET_BATTER" | "SET_BOWLER";
   matchId: string;
-  inningsNo: 1 | 2;
+  inningsNo: number;
   phase?: "GIRLS" | "BOYS";
   seq: number;
   strikerId?: string;

@@ -154,6 +154,10 @@ function isReadyToStart(match: Match) {
   return match.status === "UPCOMING" && !!match.toss && !match.currentState;
 }
 
+function isSuperOverPending(match: Match) {
+  return match.status === "INNINGS_BREAK" && !!match.currentState?.awaitingSuperOverStart;
+}
+
 function statusBadgeClass(status: MatchStatus): string {
   if (status === "LIVE") return "badge badge-live";
   if (status === "UPCOMING") return "badge badge-upcoming";
@@ -1346,7 +1350,7 @@ export default function ScorerTournamentPage() {
                         href={`/scorer/matches/${match._id}?tournamentId=${tournamentId}`}
                         className="btn btn-primary"
                       >
-                        Start Innings 2
+                        {isSuperOverPending(match) ? "Start Super Over" : "Start Innings 2"}
                       </Link>
                     ) : null}
                     {match.status === "COMPLETED" ? (

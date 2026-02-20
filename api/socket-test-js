@@ -1,0 +1,31 @@
+import { io } from "socket.io-client";
+
+const matchId = process.argv[2]; // pass matchId from CLI
+if (!matchId) {
+  console.log("Usage: node socket-test.js <matchId>");
+  process.exit(1);
+}
+
+const socket = io("http://localhost:4000", { transports: ["websocket"] });
+
+socket.on("connect", () => {
+  console.log("✅ socket connected:", socket.id);
+
+  socket.emit("joinMatch", { matchId });
+  console.log("👂 joined room match:" + matchId);
+});
+
+socket.on("matchUpdated", (match) => {
+  console.log("📢 matchUpdated:", {
+    id: match._id,
+    status: match.status,
+    inningsNo: match.currentState?.inningsNo,
+    runs: match.currentState?.runs,
+    wickets: match.currentState?.wickets,
+    balls: match.currentState?.balls,
+    awaiting: match.currentState?.awaiting,
+    awaitingBowler: match.currentState?.awaitingBowler,
+  });
+});
+
+socket.on("disconnect", () => console.log("❌ socket disconnected"));

@@ -1,0 +1,95 @@
+import { ObjectId } from "mongodb";
+import { getMatch, updateMatch } from "../repos/matchById.repo.js";
+import { insertDelivery, nextSeq } from "../repos/deliveries.repo.js";
+import { emitMatchUpdate } from "../socket.js";
+
+function isObjectIdStr(x) {
+  return typeof x === "string" && ObjectId.isValid(x);
+}
+
+function shouldAwaitBowler(state) {
+  const balls = Number(state?.balls || 0);
+  const bpo = Number(state?.ballsPerOver || 0);
+  if (!bpo || balls === 0) return false;
+  if (balls % bpo !== 0) return false;
+
+  const bowlerSetAtBall = Number.isInteger(state?.bowlerSetAtBall)
+    ? state.bowlerSetAtBall
+    : -1;
+  return bowlerSetAtBall !== balls;
+}
+
+export async function postSetBatter(req, res) {
+  const { matchId } = req.params;
+  const { end, batterId } = req.body || {};
+
+  if (!isObjectIdStr(matchId))
+    return res.status(400).json({ ok: false, message: "Invalid matchId" });
+
+  if (!["STRIKER_END", "NON_STRIKER_END"].includes(end)) {
+    return res.status(400).json({
+      ok: false,
+      message: "end must be STRIKER_END or NON_STRIKER_END",
+    });
+  }
+
+  if (!isObjectIdStr(batterId))
+    return res.status(400).json({ ok: false, message: "Invalid batterId" });
+
+  const match = await getMatch(matchId);
+  if (!match)
+    return res.status(404).json({ ok: false, message: "Match not found" });
+
+  if (match.status !== "LIVE")
+    return res.status(400).json({ ok: false, message: "Match is not LIVE" });
+
+  const state = match.currentState;
+  if (!state?.awaiting) {
+    return res
+      .status(400)
+      .json({ ok: false, message: "No batter is required right now" });
+  }
+
+  if (state.awaiting.end !== end) {
+    return res.status(400).json({
+      ok: false,
+      message: `Expected end ${state.awaiting.end}`,
+      awaiting: state.awaiting,
+    });
+  }
+
+  const battingIds = match.innings?.battingPlayerIds || [];
+  if (!battingIds.includes(batterId)) {
+    return res
+      .status(400)
+      .json({ ok: false, message: "batterId not in battingPlayerIds" });
+  }
+
+  if (state.strikerId === batterId || state.nonStrikerId === batterId) {
+    return res
+      .status(400)
+      .json({ ok: false, message: "batter already on pitch" });
+  }
+
+  const newState = { ...state, awaiting: null };
+  if (end === "STRIKER_END") newState.strikerId = batterId;
+  else newState.nonStrikerId = batterId;
+  newState.awaitingBowler = shouldAwaitBowler(newState);
+
+  const updated = await updateMatch(matchId, { currentState: newState });
+
+  const seq = await nextSeq(matchId, state.inningsNo);
+  await insertDelivery({
+    kind: "SET_BATTER",
+    matchId: new ObjectId(matchId),
+    inningsNo: state.inningsNo,
+    seq,
+    end,
+    batterId,
+    createdAt: new Date(),
+  });
+
+  emitMatchUpdate(updated);
+
+  return res.json({ ok: true, data: updated });
+}

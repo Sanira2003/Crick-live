@@ -213,11 +213,11 @@ export function toBallBubble(delivery: DeliveryRecord): BallBubble | null {
 
   if (extraType === "WIDE") {
     kind = "wide";
-    label = extrasRuns > 0 ? `Wd+${extrasRuns}` : "Wd";
+    label = extrasRuns > 0 ? `W+${extrasRuns}` : "W";
   } else if (extraType === "NOBALL") {
     kind = "noball";
     const extraRuns = runsOffBat + overthrowRuns + extrasRuns;
-    label = extraRuns > 0 ? `Nb+${extraRuns}` : "Nb";
+    label = extraRuns > 0 ? `NB+${extraRuns}` : "NB";
   } else if (extraType === "BYE") {
     kind = "bye";
     label = `B${extrasRuns}`;
@@ -231,18 +231,17 @@ export function toBallBubble(delivery: DeliveryRecord): BallBubble | null {
 
   if (wicketKind) {
     kind = "wicket";
-    label = "W";
+    label = wicketKind === "RUNOUT" ? "W/R" : "W";
   }
 
   const detail = [
-    `${runsOffBat} bat`,
-    `${overthrowRuns} overthrow`,
-    `${extrasBase + extrasRuns} extras`,
-    delivery.legal ? "legal" : "not legal",
-    wicketKind ? `wicket ${wicketKind}` : "",
+    `Total ${runsOffBat + overthrowRuns + extrasBase + extrasRuns}`,
+    extraType !== "NONE" ? extraType : "",
+    delivery.legal ? "Legal" : "Extra ball",
+    wicketKind ? `Wicket ${wicketKind}` : "",
   ]
     .filter(Boolean)
-    .join(" | ");
+    .join(" • ");
 
   return {
     deliveryId: String(delivery._id),

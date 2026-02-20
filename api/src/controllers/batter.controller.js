@@ -1,8 +1,13 @@
 import { ObjectId } from "mongodb";
 import { getMatch, updateMatch } from "../repos/matchById.repo.js";
 import { insertDelivery, listDeliveries, nextSeq } from "../repos/deliveries.repo.js";
-import { emitMatchUpdate } from "../socket.js";
+import { emitMatchUpdate, emitTournamentUpdated } from "../socket.js";
 import { computeLiveStateMetrics } from "../stats/liveState.service.js";
+import {
+  collectBattedPlayerIds,
+  eligibleBattersForPhase,
+  PHASE_BOYS,
+} from "../utils/girlsOver.js";
 
 function isObjectIdStr(x) {
   return typeof x === "string" && ObjectId.isValid(x);
@@ -59,17 +64,41 @@ export async function postSetBatter(req, res) {
     });
   }
 
-  const battingIds = match.innings?.battingPlayerIds || [];
-  if (!battingIds.includes(batterId)) {
+  const battingIds = (match.innings?.battingPlayerIds || []).map((id) => String(id));
+  if (!battingIds.includes(String(batterId))) {
     return res
       .status(400)
       .json({ ok: false, message: "batterId not in battingPlayerIds" });
+  }
+
+  const phase = state.phase || PHASE_BOYS;
+  const phaseEligible = eligibleBattersForPhase(match, phase);
+  if (!phaseEligible.includes(String(batterId))) {
+    return res.status(400).json({
+      ok: false,
+      message:
+        phase === "GIRLS"
+          ? "Only girls can bat in GIRLS phase"
+          : "Only boys can bat in BOYS phase",
+    });
   }
 
   if (state.strikerId === batterId || state.nonStrikerId === batterId) {
     return res
       .status(400)
       .json({ ok: false, message: "batter already on pitch" });
+  }
+
+  const records = await listDeliveries(matchId, state.inningsNo);
+  const battedSet = collectBattedPlayerIds({
+    records,
+    starts: match.innings?.starts?.[state.inningsNo],
+  });
+  if (battedSet.has(String(batterId))) {
+    return res.status(400).json({
+      ok: false,
+      message: "Batter has already batted in this innings",
+    });
   }
 
   const outIds = new Set((state.outBatterIds || []).map((id) => String(id)));
@@ -83,32 +112,55 @@ export async function postSetBatter(req, res) {
   const newState = { ...state, awaiting: null };
   if (end === "STRIKER_END") newState.strikerId = batterId;
   else newState.nonStrikerId = batterId;
-  newState.awaitingBowler = shouldAwaitBowler(newState);
+
+  if (!newState.strikerId) {
+    newState.awaiting = {
+      end: "STRIKER_END",
+      outBatterId: null,
+      kind: "PHASE_SWITCH",
+    };
+  } else if (!newState.nonStrikerId) {
+    newState.awaiting = {
+      end: "NON_STRIKER_END",
+      outBatterId: null,
+      kind: "PHASE_SWITCH",
+    };
+  } else {
+    newState.awaiting = null;
+  }
+
+  newState.awaitingBowler = newState.awaiting ? false : shouldAwaitBowler(newState);
 
   const seq = await nextSeq(matchId, state.inningsNo);
   await insertDelivery({
     kind: "SET_BATTER",
     matchId: new ObjectId(matchId),
     inningsNo: state.inningsNo,
+    phase,
     seq,
     end,
     batterId,
     createdAt: new Date(),
   });
 
-  const records = await listDeliveries(matchId, state.inningsNo);
+  const nextRecords = await listDeliveries(matchId, state.inningsNo);
   const mergedState = {
     ...newState,
     ...computeLiveStateMetrics({
       match,
       state: newState,
-      records,
+      records: nextRecords,
     }),
   };
 
   const updated = await updateMatch(matchId, { currentState: mergedState });
 
   emitMatchUpdate(updated);
+  emitTournamentUpdated(match.tournamentId, {
+    changed: "setBatter",
+    matchId: String(updated._id),
+    status: updated.status,
+  });
 
   return res.json({ ok: true, data: updated });
 }

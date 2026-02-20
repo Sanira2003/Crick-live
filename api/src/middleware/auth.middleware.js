@@ -14,7 +14,9 @@ function unauthorized(res, message = "Unauthorized") {
 
 function isSuperAdminHeader(req) {
   const configured =
-    process.env.SUPER_ADMIN_TOKEN || process.env.SUPER_ADMIN_PASSWORD;
+    process.env.SUPER_ADMIN_TOKEN ||
+    process.env.SUPER_ADMIN_PIN ||
+    process.env.SUPER_ADMIN_PASSWORD;
   if (!configured) return false;
   const provided = req.headers["x-super-admin-token"];
   if (typeof provided !== "string") return false;

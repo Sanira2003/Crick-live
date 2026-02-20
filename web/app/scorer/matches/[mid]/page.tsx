@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams, useSearchParams } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, RotateCcw, Save, Undo2 } from "lucide-react";
 import toast from "react-hot-toast";
@@ -40,6 +40,7 @@ function renderResultLine(match: Match | undefined, teams: Team[]): string {
 export default function ScorerMatchPage() {
   const params = useParams<{ mid: string }>();
   const searchParams = useSearchParams();
+  const router = useRouter();
   const matchId = params.mid;
   const preferredTournamentId = searchParams.get("tournamentId") || undefined;
 
@@ -62,6 +63,7 @@ export default function ScorerMatchPage() {
     nonStrikerId: "",
     bowlerId: "",
   });
+  const completedToastShownFor = useRef<string>("");
 
   useEffect(() => {
     if (isError) {
@@ -90,8 +92,47 @@ export default function ScorerMatchPage() {
   }, [matchId, preferredTournamentId, queryClient, bundle?.tournamentId]);
 
   const match = bundle?.match;
-  const teams = bundle?.dashboard.teams || [];
+  const teams = useMemo(() => bundle?.dashboard.teams || [], [bundle?.dashboard.teams]);
   const currentState = match?.currentState;
+
+  useEffect(() => {
+    if (!match || match.status !== "COMPLETED") return;
+    if (completedToastShownFor.current === String(match._id)) return;
+    completedToastShownFor.current = String(match._id);
+
+    const tid = bundle?.tournamentId || String(match.tournamentId || "");
+    const winnerLine = renderResultLine(match, teams);
+
+    toast.custom(
+      (t) => (
+        <div className="w-[min(92vw,420px)] rounded-xl border border-slate-200 bg-white p-4 shadow-xl">
+          <p className="text-sm font-semibold text-slate-900">Match completed</p>
+          <p className="mt-1 text-sm text-slate-700">{winnerLine}</p>
+          <div className="mt-3 flex flex-wrap justify-end gap-2">
+            <button
+              className="btn btn-secondary"
+              onClick={() => {
+                toast.dismiss(t.id);
+                if (tid) router.push(`/scorer/tournaments/${tid}`);
+              }}
+            >
+              Go to tournament dashboard
+            </button>
+            <button
+              className="btn btn-primary"
+              onClick={() => {
+                toast.dismiss(t.id);
+                router.push(`/matches/${matchId}${tid ? `?tournamentId=${tid}` : ""}`);
+              }}
+            >
+              View match summary
+            </button>
+          </div>
+        </div>
+      ),
+      { duration: 12000 },
+    );
+  }, [bundle?.tournamentId, match, matchId, router, teams]);
 
   const allBallDeliveries = useMemo(
     () => [...innings1Balls, ...innings2Balls].filter((record) => record.kind === "BALL"),
@@ -114,15 +155,26 @@ export default function ScorerMatchPage() {
     [currentInningsBallDeliveries, currentState?.ballsPerOver, match?.ballsPerOver],
   );
 
-  const battingTeamPlayers = useMemo(() => {
-    if (!match?.innings?.battingPlayerIds) return [] as string[];
-    return match.innings.battingPlayerIds.map((playerId) => String(playerId));
-  }, [match?.innings?.battingPlayerIds]);
+  const phase = currentState?.phase || "BOYS";
+  const battingPhasePlayers = useMemo(() => {
+    if (!match?.innings) return [] as string[];
+    if (phase === "GIRLS" && match.girlsOverEnabled) {
+      return (match.innings.battingFemalePlayerIds || []).map((id) => String(id));
+    }
+    return (match.innings.battingMalePlayerIds || match.innings.battingPlayerIds || []).map((id) =>
+      String(id),
+    );
+  }, [match?.innings, match?.girlsOverEnabled, phase]);
 
-  const bowlingTeamPlayers = useMemo(() => {
-    if (!match?.innings?.bowlingPlayerIds) return [] as string[];
-    return match.innings.bowlingPlayerIds.map((playerId) => String(playerId));
-  }, [match?.innings?.bowlingPlayerIds]);
+  const bowlingPhasePlayers = useMemo(() => {
+    if (!match?.innings) return [] as string[];
+    if (phase === "GIRLS" && match.girlsOverEnabled) {
+      return (match.innings.bowlingFemalePlayerIds || []).map((id) => String(id));
+    }
+    return (match.innings.bowlingMalePlayerIds || match.innings.bowlingPlayerIds || []).map((id) =>
+      String(id),
+    );
+  }, [match?.innings, match?.girlsOverEnabled, phase]);
 
   const outBatterSet = useMemo(
     () => new Set((currentState?.outBatterIds || []).map((id) => String(id))),
@@ -131,32 +183,58 @@ export default function ScorerMatchPage() {
   const dismissedFromDeliveries = useMemo(
     () =>
       new Set(
-        allBallDeliveries
+        currentInningsBallDeliveries
           .map((record) => (record.wicket?.outBatterId ? String(record.wicket.outBatterId) : ""))
           .filter(Boolean),
       ),
-    [allBallDeliveries],
+    [currentInningsBallDeliveries],
   );
+
+  const battedInCurrentInnings = useMemo(() => {
+    const set = new Set<string>();
+    const starts = match?.innings?.starts?.[currentState?.inningsNo || 1];
+    if (starts?.strikerId) set.add(String(starts.strikerId));
+    if (starts?.nonStrikerId) set.add(String(starts.nonStrikerId));
+
+    for (const record of deliveries) {
+      if (record.kind === "BALL") {
+        if (record.strikerId) set.add(String(record.strikerId));
+        if (record.nonStrikerId) set.add(String(record.nonStrikerId));
+      }
+      if (record.kind === "SET_BATTER" && record.batterId) {
+        set.add(String(record.batterId));
+      }
+    }
+
+    return set;
+  }, [deliveries, match?.innings?.starts, currentState?.inningsNo]);
 
   const availableBatters = useMemo(() => {
     if (!currentState) return [] as string[];
 
-    return battingTeamPlayers.filter((playerId) => {
+    return battingPhasePlayers.filter((playerId) => {
       if (playerId === String(currentState.strikerId || "")) return false;
       if (playerId === String(currentState.nonStrikerId || "")) return false;
       if (playerId === String(currentState.awaiting?.outBatterId || "")) return false;
       if (outBatterSet.has(playerId)) return false;
       if (dismissedFromDeliveries.has(playerId)) return false;
+      if (battedInCurrentInnings.has(playerId)) return false;
       return true;
     });
-  }, [battingTeamPlayers, currentState, outBatterSet, dismissedFromDeliveries]);
+  }, [
+    battingPhasePlayers,
+    currentState,
+    outBatterSet,
+    dismissedFromDeliveries,
+    battedInCurrentInnings,
+  ]);
 
   const disallowedBowlerId = String(
     currentState?.lastOverBowlerId || currentState?.bowlerId || "",
   );
   const selectableBowlers = useMemo(
-    () => bowlingTeamPlayers.filter((playerId) => playerId !== disallowedBowlerId),
-    [bowlingTeamPlayers, disallowedBowlerId],
+    () => bowlingPhasePlayers.filter((playerId) => playerId !== disallowedBowlerId),
+    [bowlingPhasePlayers, disallowedBowlerId],
   );
 
   useEffect(() => {
@@ -184,8 +262,17 @@ export default function ScorerMatchPage() {
   useEffect(() => {
     if (!match || match.status !== "INNINGS_BREAK" || !match.innings) return;
 
-    const battingIds = (match.innings.bowlingPlayerIds || []).map((id) => String(id));
-    const bowlingIds = (match.innings.battingPlayerIds || []).map((id) => String(id));
+    const useGirls = !!match.girlsOverEnabled;
+    const battingIds = (
+      useGirls
+        ? match.innings.bowlingFemalePlayerIds || []
+        : match.innings.bowlingMalePlayerIds || match.innings.bowlingPlayerIds || []
+    ).map((id) => String(id));
+    const bowlingIds = (
+      useGirls
+        ? match.innings.battingFemalePlayerIds || []
+        : match.innings.battingMalePlayerIds || match.innings.battingPlayerIds || []
+    ).map((id) => String(id));
 
     setInnings2Start({
       strikerId: battingIds[0] || "",
@@ -195,11 +282,21 @@ export default function ScorerMatchPage() {
   }, [match]);
 
   async function refreshAll() {
-    await Promise.all([
+    const jobs = [
       queryClient.invalidateQueries({ queryKey: queryKeys.matchBundle(matchId, preferredTournamentId) }),
       queryClient.invalidateQueries({ queryKey: queryKeys.matchById(matchId) }),
       queryClient.invalidateQueries({ queryKey: ["match-deliveries", matchId] }),
-    ]);
+    ];
+
+    if (bundle?.tournamentId) {
+      jobs.push(
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.tournamentDashboard(bundle.tournamentId),
+        }),
+      );
+    }
+
+    await Promise.all(jobs);
   }
 
   async function runAction(label: string, action: () => Promise<unknown>, successMessage = "Saved") {
@@ -392,6 +489,17 @@ export default function ScorerMatchPage() {
       toast.error("Striker and non-striker must be different");
       return;
     }
+    if (
+      !innings2BattingOptions.includes(innings2Start.strikerId) ||
+      !innings2BattingOptions.includes(innings2Start.nonStrikerId)
+    ) {
+      toast.error("Selected batters are not eligible for innings 2 opening phase");
+      return;
+    }
+    if (!innings2BowlingOptions.includes(innings2Start.bowlerId)) {
+      toast.error("Selected bowler is not eligible for innings 2 opening phase");
+      return;
+    }
 
     runAction(
       "Starting innings 2...",
@@ -439,6 +547,24 @@ export default function ScorerMatchPage() {
     () => groupBallBubblesByOver(currentInningsBallDeliveries, ballsPerOver),
     [currentInningsBallDeliveries, ballsPerOver],
   );
+  const innings2BattingOptions = useMemo(() => {
+    if (!match?.innings) return [] as string[];
+    if (match.girlsOverEnabled) {
+      return (match.innings.bowlingFemalePlayerIds || []).map((id) => String(id));
+    }
+    return (match.innings.bowlingMalePlayerIds || match.innings.bowlingPlayerIds || []).map((id) =>
+      String(id),
+    );
+  }, [match?.innings, match?.girlsOverEnabled]);
+  const innings2BowlingOptions = useMemo(() => {
+    if (!match?.innings) return [] as string[];
+    if (match.girlsOverEnabled) {
+      return (match.innings.battingFemalePlayerIds || []).map((id) => String(id));
+    }
+    return (match.innings.battingMalePlayerIds || match.innings.battingPlayerIds || []).map((id) =>
+      String(id),
+    );
+  }, [match?.innings, match?.girlsOverEnabled]);
 
   if (!ready) {
     return <main className="app-shell">Checking scorer auth...</main>;
@@ -530,14 +656,17 @@ export default function ScorerMatchPage() {
       {match?.status === "INNINGS_BREAK" ? (
         <section className="mt-4 glass-card">
           <h2 className="section-title">Start Innings 2</h2>
-          <p className="subtle mt-1">Select chase-side striker, non-striker, and opening bowler.</p>
+          <p className="subtle mt-1">
+            Select chase-side striker, non-striker, and opening bowler.
+            {match.girlsOverEnabled ? " Innings 2 starts in GIRLS phase." : ""}
+          </p>
           <div className="mt-3 grid gap-3 md:grid-cols-3">
             <select
               className="select"
               value={innings2Start.strikerId}
               onChange={(event) => setInnings2Start((prev) => ({ ...prev, strikerId: event.target.value }))}
             >
-              {(match.innings?.bowlingPlayerIds || []).map((playerId) => (
+              {innings2BattingOptions.map((playerId) => (
                 <option key={String(playerId)} value={String(playerId)}>
                   {playerName(teams, String(playerId))}
                 </option>
@@ -548,7 +677,7 @@ export default function ScorerMatchPage() {
               value={innings2Start.nonStrikerId}
               onChange={(event) => setInnings2Start((prev) => ({ ...prev, nonStrikerId: event.target.value }))}
             >
-              {(match.innings?.bowlingPlayerIds || []).map((playerId) => (
+              {innings2BattingOptions.map((playerId) => (
                 <option key={String(playerId)} value={String(playerId)}>
                   {playerName(teams, String(playerId))}
                 </option>
@@ -559,7 +688,7 @@ export default function ScorerMatchPage() {
               value={innings2Start.bowlerId}
               onChange={(event) => setInnings2Start((prev) => ({ ...prev, bowlerId: event.target.value }))}
             >
-              {(match.innings?.battingPlayerIds || []).map((playerId) => (
+              {innings2BowlingOptions.map((playerId) => (
                 <option key={String(playerId)} value={String(playerId)}>
                   {playerName(teams, String(playerId))}
                 </option>
@@ -582,16 +711,19 @@ export default function ScorerMatchPage() {
                   {currentState.runs}/{currentState.wickets}
                 </h2>
                 <p className="subtle mt-1">Overs {formatOversFromBalls(currentState.balls, currentState.ballsPerOver)}</p>
+                <p className="subtle mt-1">Phase {currentState.phase}</p>
               </div>
               <div className="space-y-1 text-right">
                 <p className="text-sm">
                   Striker: {playerName(teams, currentState.strikerId)}{" "}
-                  {currentState.strikerStats ? `${currentState.strikerStats.runs} (${currentState.strikerStats.balls})` : ""}
+                  {currentState.strikerStats
+                    ? `${currentState.strikerStats.runs} (${currentState.strikerStats.balls}) 4s ${currentState.strikerStats.fours} 6s ${currentState.strikerStats.sixes}`
+                    : ""}
                 </p>
                 <p className="text-sm">
                   Non-striker: {playerName(teams, currentState.nonStrikerId)}{" "}
                   {currentState.nonStrikerStats
-                    ? `${currentState.nonStrikerStats.runs} (${currentState.nonStrikerStats.balls})`
+                    ? `${currentState.nonStrikerStats.runs} (${currentState.nonStrikerStats.balls}) 4s ${currentState.nonStrikerStats.fours} 6s ${currentState.nonStrikerStats.sixes}`
                     : ""}
                 </p>
                 <p className="text-sm">
@@ -609,7 +741,27 @@ export default function ScorerMatchPage() {
             </div>
           </section>
 
-          <section className="mt-4 grid gap-3 md:grid-cols-2 lg:grid-cols-4">
+          <section className="mt-4 grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+            <article className="glass-card">
+              <p className="subtle">Striker</p>
+              <p className="mt-2 text-lg font-semibold">{playerName(teams, currentState.strikerId)}</p>
+              <p className="subtle">
+                {currentState.strikerStats
+                  ? `${currentState.strikerStats.runs} (${currentState.strikerStats.balls}) | 4s ${currentState.strikerStats.fours} | 6s ${currentState.strikerStats.sixes}`
+                  : "-"}
+              </p>
+            </article>
+            <article className="glass-card">
+              <p className="subtle">Non-striker</p>
+              <p className="mt-2 text-lg font-semibold">
+                {currentState.nonStrikerId ? playerName(teams, currentState.nonStrikerId) : "None"}
+              </p>
+              <p className="subtle">
+                {currentState.nonStrikerStats
+                  ? `${currentState.nonStrikerStats.runs} (${currentState.nonStrikerStats.balls}) | 4s ${currentState.nonStrikerStats.fours} | 6s ${currentState.nonStrikerStats.sixes}`
+                  : "-"}
+              </p>
+            </article>
             <article className="glass-card">
               <p className="subtle">Current Bowler</p>
               <p className="mt-2 text-lg font-semibold">{playerName(teams, currentState.bowlerId)}</p>

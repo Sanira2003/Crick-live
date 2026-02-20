@@ -1,5 +1,6 @@
 import { getDb } from "../db.js";
 import { ObjectId } from "mongodb";
+import { normalizeTeamPlayersInput } from "../utils/girlsOver.js";
 
 function col(db) {
   return db.collection("teams");
@@ -37,11 +38,11 @@ export async function createTeam({ tournamentId, name, logoUrl, players }) {
     tournamentId: tournamentObjectId,
     name: normalizedName,
     logoUrl: typeof logoUrl === "string" ? logoUrl.trim() : "",
-    players: Array.isArray(players)
-      ? players
-          .filter((p) => typeof p === "string" && p.trim())
-          .map((p) => ({ _id: new ObjectId(), name: p.trim() }))
-      : [],
+    players: normalizeTeamPlayersInput(players).map((player) => ({
+      _id: new ObjectId(),
+      name: player.name,
+      gender: player.gender,
+    })),
     isDeleted: false,
     createdAt: new Date(),
   };
@@ -60,9 +61,11 @@ export async function updateTeamPlayers({
   const setDoc = { updatedAt: new Date() };
 
   if (Array.isArray(players)) {
-    setDoc.players = players
-      .filter((p) => typeof p === "string" && p.trim())
-      .map((p) => ({ _id: new ObjectId(), name: p.trim() }));
+    setDoc.players = normalizeTeamPlayersInput(players).map((player) => ({
+      _id: new ObjectId(),
+      name: player.name,
+      gender: player.gender,
+    }));
   }
 
   if (typeof logoUrl === "string") {

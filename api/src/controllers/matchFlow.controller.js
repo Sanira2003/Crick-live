@@ -3,6 +3,38 @@ import { getTeam, hasPlayer } from "../repos/teamsById.repo.js";
 import { emitMatchUpdate, emitTournamentUpdated } from "../socket.js";
 import { buildMatchView } from "../services/dashboard.service.js";
 import { computeLiveStateMetrics } from "../stats/liveState.service.js";
+import {
+  girlsPhaseForMatch,
+  normalizeGender,
+  PHASE_GIRLS,
+} from "../utils/girlsOver.js";
+
+function toIdArray(ids) {
+  if (!Array.isArray(ids)) return [];
+  return ids.map((id) => String(id));
+}
+
+function hasDuplicates(ids) {
+  return new Set(ids).size !== ids.length;
+}
+
+function playerGenderMap(team) {
+  const map = new Map();
+  for (const player of team?.players || []) {
+    map.set(String(player._id), normalizeGender(player.gender));
+  }
+  return map;
+}
+
+function splitByGender(playerIds, genderMap) {
+  const males = [];
+  const females = [];
+  for (const playerId of playerIds) {
+    if (genderMap.get(String(playerId)) === "F") females.push(String(playerId));
+    else males.push(String(playerId));
+  }
+  return { males, females };
+}
 
 export async function postToss(req, res) {
   const { matchId } = req.params;
@@ -40,6 +72,11 @@ export async function postToss(req, res) {
   });
 
   emitMatchUpdate(updated);
+  emitTournamentUpdated(match.tournamentId, {
+    changed: "tossUpdated",
+    matchId: String(updated._id),
+    status: updated.status,
+  });
   return res.json({ ok: true, data: updated });
 }
 
@@ -87,12 +124,22 @@ export async function postStartInnings(req, res) {
   }
 
   // enforce 6–11 players
-  if (battingPlayerIds.length < 6 || battingPlayerIds.length > 11) {
+  const battingIds = toIdArray(battingPlayerIds);
+  const bowlingIds = toIdArray(bowlingPlayerIds);
+
+  if (hasDuplicates(battingIds) || hasDuplicates(bowlingIds)) {
+    return res.status(400).json({
+      ok: false,
+      message: "Squad playerIds must be unique",
+    });
+  }
+
+  if (battingIds.length < 6 || battingIds.length > 11) {
     return res
       .status(400)
       .json({ ok: false, message: "batting squad must be 6 to 11 players" });
   }
-  if (bowlingPlayerIds.length < 6 || bowlingPlayerIds.length > 11) {
+  if (bowlingIds.length < 6 || bowlingIds.length > 11) {
     return res
       .status(400)
       .json({ ok: false, message: "bowling squad must be 6 to 11 players" });
@@ -151,7 +198,7 @@ export async function postStartInnings(req, res) {
   }
 
   // validate selected players belong to correct teams
-  for (const pid of battingPlayerIds) {
+  for (const pid of battingIds) {
     if (!hasPlayer(battingTeam, pid)) {
       return res.status(400).json({
         ok: false,
@@ -159,7 +206,7 @@ export async function postStartInnings(req, res) {
       });
     }
   }
-  for (const pid of bowlingPlayerIds) {
+  for (const pid of bowlingIds) {
     if (!hasPlayer(bowlingTeam, pid)) {
       return res.status(400).json({
         ok: false,
@@ -170,23 +217,68 @@ export async function postStartInnings(req, res) {
 
   // validate striker/nonStriker and bowler are in squads
   if (
-    !battingPlayerIds.includes(strikerId) ||
-    !battingPlayerIds.includes(nonStrikerId)
+    !battingIds.includes(strikerId) ||
+    !battingIds.includes(nonStrikerId)
   ) {
     return res.status(400).json({
       ok: false,
       message: "striker/nonStriker must be in batting squad",
     });
   }
-  if (!bowlingPlayerIds.includes(bowlerId)) {
+  if (!bowlingIds.includes(bowlerId)) {
     return res
       .status(400)
       .json({ ok: false, message: "bowler must be in bowling squad" });
   }
 
+  const battingGenderMap = playerGenderMap(battingTeam);
+  const bowlingGenderMap = playerGenderMap(bowlingTeam);
+  const battingByGender = splitByGender(battingIds, battingGenderMap);
+  const bowlingByGender = splitByGender(bowlingIds, bowlingGenderMap);
+
+  const phase = girlsPhaseForMatch(match);
+  const girlsEnabled = !!match.girlsOverEnabled;
+
+  if (phase === PHASE_GIRLS && girlsEnabled) {
+    if (
+      !battingByGender.females.includes(strikerId) ||
+      !battingByGender.females.includes(nonStrikerId)
+    ) {
+      return res.status(400).json({
+        ok: false,
+        message: "Girls phase requires striker/non-striker from girls only",
+      });
+    }
+    if (!bowlingByGender.females.includes(bowlerId)) {
+      return res.status(400).json({
+        ok: false,
+        message: "Girls phase requires bowler from girls only",
+      });
+    }
+  } else {
+    if (
+      !battingByGender.males.includes(strikerId) ||
+      !battingByGender.males.includes(nonStrikerId)
+    ) {
+      return res.status(400).json({
+        ok: false,
+        message: "Only boys can open batting in BOYS phase",
+      });
+    }
+    if (!bowlingByGender.males.includes(bowlerId)) {
+      return res.status(400).json({
+        ok: false,
+        message: "Only boys can bowl in BOYS phase",
+      });
+    }
+  }
+
   // Create a simple initial snapshot (we'll improve later)
   const snapshot = {
     inningsNo: 1,
+    girlsOverEnabled: girlsEnabled,
+    phase,
+    girlsPhaseBallsConsumed: 0,
     battingTeamId,
     bowlingTeamId,
     strikerId,
@@ -221,11 +313,15 @@ export async function postStartInnings(req, res) {
       current: 1,
       battingTeamId,
       bowlingTeamId,
-      battingPlayerIds,
-      bowlingPlayerIds,
+      battingPlayerIds: battingIds,
+      bowlingPlayerIds: bowlingIds,
+      battingMalePlayerIds: battingByGender.males,
+      battingFemalePlayerIds: battingByGender.females,
+      bowlingMalePlayerIds: bowlingByGender.males,
+      bowlingFemalePlayerIds: bowlingByGender.females,
       starts: {
         ...(match.innings?.starts || {}),
-        1: { strikerId, nonStrikerId, bowlerId },
+        1: { strikerId, nonStrikerId, bowlerId, phase },
       },
     },
     currentState: snapshotWithMetrics,

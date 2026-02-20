@@ -33,7 +33,12 @@ import { confirmWithToast } from "@/src/lib/toast-confirm";
 import type { Match, MatchStatus, Team } from "@/src/lib/types";
 
 type DashboardTab = "overview" | "teams" | "matches" | "standings" | "stats";
-type MatchFilter = "all" | "needsToss" | "readyToStart" | "live" | "completed";
+type MatchFilter =
+  | "needsToss"
+  | "readyToStart"
+  | "live"
+  | "break"
+  | "completed";
 
 const DASHBOARD_TABS: Array<{ id: DashboardTab; label: string }> = [
   { id: "overview", label: "Overview" },
@@ -44,16 +49,46 @@ const DASHBOARD_TABS: Array<{ id: DashboardTab; label: string }> = [
 ];
 
 const MATCH_FILTERS: Array<{ id: MatchFilter; label: string }> = [
-  { id: "all", label: "All" },
   { id: "needsToss", label: "Needs Toss" },
   { id: "readyToStart", label: "Ready to Start" },
   { id: "live", label: "Live" },
+  { id: "break", label: "Break" },
   { id: "completed", label: "Completed" },
 ];
 
 function firstPlayers(team: Team | undefined, count = 7): string[] {
   if (!team) return [];
   return team.players.slice(0, Math.max(6, Math.min(11, count))).map((player) => String(player._id));
+}
+
+function buildSquad(team: Team | undefined, preferredIds: string[], maxSize = 11): string[] {
+  if (!team) return [];
+  const allPlayerIds = team.players.map((player) => String(player._id));
+  const unique = new Set<string>();
+  const squad: string[] = [];
+
+  for (const candidate of preferredIds) {
+    const playerId = String(candidate || "");
+    if (!playerId || unique.has(playerId) || !allPlayerIds.includes(playerId)) continue;
+    unique.add(playerId);
+    squad.push(playerId);
+  }
+
+  for (const playerId of allPlayerIds) {
+    if (unique.has(playerId)) continue;
+    unique.add(playerId);
+    squad.push(playerId);
+    if (squad.length >= maxSize) break;
+  }
+
+  return squad.slice(0, maxSize);
+}
+
+function playersByGender(team: Team | undefined, gender: "M" | "F"): string[] {
+  if (!team) return [];
+  return team.players
+    .filter((player) => (player.gender || "M") === gender)
+    .map((player) => String(player._id));
 }
 
 type StartFormState = {
@@ -64,6 +99,15 @@ type StartFormState = {
   bowlerId: string;
 };
 
+type PlayerDraft = {
+  name: string;
+  gender: "M" | "F";
+};
+
+function blankPlayer(): PlayerDraft {
+  return { name: "", gender: "M" };
+}
+
 function buildStartForm(match: Match, teams: Team[]): StartFormState {
   const battingTeamId = tossDerivedBattingTeam(match);
   const bowlingTeamId = tossDerivedBowlingTeam(match);
@@ -71,15 +115,27 @@ function buildStartForm(match: Match, teams: Team[]): StartFormState {
   const battingTeam = teamById(teams, battingTeamId);
   const bowlingTeam = teamById(teams, bowlingTeamId);
 
-  const battingPlayerIds = firstPlayers(battingTeam, 7);
-  const bowlingPlayerIds = firstPlayers(bowlingTeam, 7);
+  const battingGirls = playersByGender(battingTeam, "F");
+  const bowlingGirls = playersByGender(bowlingTeam, "F");
+  const battingBoys = playersByGender(battingTeam, "M");
+  const bowlingBoys = playersByGender(bowlingTeam, "M");
+
+  const openingBatters = match.girlsOverEnabled ? battingGirls : battingBoys;
+  const openingBowlers = match.girlsOverEnabled ? bowlingGirls : bowlingBoys;
+  const fallbackBatting = firstPlayers(battingTeam, 11);
+  const fallbackBowling = firstPlayers(bowlingTeam, 11);
+  const strikerId = openingBatters[0] || fallbackBatting[0] || "";
+  const nonStrikerId = openingBatters[1] || fallbackBatting[1] || "";
+  const bowlerId = openingBowlers[0] || fallbackBowling[0] || "";
+  const battingPlayerIds = buildSquad(battingTeam, [strikerId, nonStrikerId], 11);
+  const bowlingPlayerIds = buildSquad(bowlingTeam, [bowlerId], 11);
 
   return {
     battingPlayerIds,
     bowlingPlayerIds,
-    strikerId: battingPlayerIds[0] || "",
-    nonStrikerId: battingPlayerIds[1] || "",
-    bowlerId: bowlingPlayerIds[0] || "",
+    strikerId,
+    nonStrikerId,
+    bowlerId,
   };
 }
 
@@ -138,17 +194,21 @@ export default function ScorerTournamentPage() {
 
   const [teamNameInput, setTeamNameInput] = useState("");
   const [teamLogoFile, setTeamLogoFile] = useState<File | null>(null);
-  const [teamPlayersInput, setTeamPlayersInput] = useState("");
+  const [teamPlayersDraft, setTeamPlayersDraft] = useState<PlayerDraft[]>([
+    blankPlayer(),
+    blankPlayer(),
+  ]);
   const [editingTeamId, setEditingTeamId] = useState<string | null>(null);
-  const [editingPlayersInput, setEditingPlayersInput] = useState("");
+  const [editingPlayersDraft, setEditingPlayersDraft] = useState<PlayerDraft[]>([]);
   const [expandedTeamIds, setExpandedTeamIds] = useState<Record<string, boolean>>({});
   const [updatingTeamLogoId, setUpdatingTeamLogoId] = useState<string | null>(null);
 
   const [overs, setOvers] = useState(2);
   const [ballsPerOver, setBallsPerOver] = useState(6);
+  const [girlsOverEnabled, setGirlsOverEnabled] = useState(false);
   const [teamAId, setTeamAId] = useState("");
   const [teamBId, setTeamBId] = useState("");
-  const [matchFilter, setMatchFilter] = useState<MatchFilter>("all");
+  const [matchFilter, setMatchFilter] = useState<MatchFilter>("needsToss");
 
   const [tossByMatch, setTossByMatch] = useState<
     Record<string, { winner: string; decision: "BAT" | "BOWL" }>
@@ -244,6 +304,10 @@ export default function ScorerTournamentPage() {
     () => matches.filter((match) => match.status === "LIVE"),
     [matches],
   );
+  const breakMatches = useMemo(
+    () => matches.filter((match) => match.status === "INNINGS_BREAK"),
+    [matches],
+  );
   const completedMatches = useMemo(
     () => matches.filter((match) => match.status === "COMPLETED"),
     [matches],
@@ -255,17 +319,28 @@ export default function ScorerTournamentPage() {
   );
 
   const filteredMatches = useMemo(() => {
-    if (matchFilter === "all") return matches;
     if (matchFilter === "needsToss") return matches.filter((match) => isNeedsToss(match));
     if (matchFilter === "readyToStart") return matches.filter((match) => isReadyToStart(match));
     if (matchFilter === "live") {
-      return matches.filter((match) => match.status === "LIVE" || match.status === "INNINGS_BREAK");
+      return matches.filter((match) => match.status === "LIVE");
+    }
+    if (matchFilter === "break") {
+      return matches.filter((match) => match.status === "INNINGS_BREAK");
     }
     if (matchFilter === "completed") {
       return matches.filter((match) => match.status === "COMPLETED");
     }
     return matches;
   }, [matches, matchFilter]);
+
+  function normalizePlayersDraft(players: PlayerDraft[]) {
+    return players
+      .map((player) => ({
+        name: player.name.trim(),
+        gender: player.gender,
+      }))
+      .filter((player) => player.name.length > 0);
+  }
 
   if (!ready) {
     return <main className="app-shell">Checking scorer auth...</main>;
@@ -292,16 +367,13 @@ export default function ScorerTournamentPage() {
   }
 
   async function handleCreateTeam() {
-    const playerNames = teamPlayersInput
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
+    const players = normalizePlayersDraft(teamPlayersDraft);
 
     if (!teamNameInput.trim()) {
       toast.error("Team name is required");
       return;
     }
-    if (playerNames.length < 2) {
+    if (players.length < 2) {
       toast.error("At least 2 players are required");
       return;
     }
@@ -320,11 +392,11 @@ export default function ScorerTournamentPage() {
       await createTeam(tournamentId, {
         name: teamNameInput.trim(),
         logoUrl,
-        players: playerNames,
+        players,
       });
       setTeamNameInput("");
       setTeamLogoFile(null);
-      setTeamPlayersInput("");
+      setTeamPlayersDraft([blankPlayer(), blankPlayer()]);
       toast.success("Team created");
       await refreshDashboard();
     } catch (requestError) {
@@ -334,22 +406,19 @@ export default function ScorerTournamentPage() {
     }
   }
 
-  async function savePlayersUpdate(team: Team, nextPlayersInput: string) {
-    const playerNames = nextPlayersInput
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
+  async function savePlayersUpdate(team: Team, nextPlayersDraft: PlayerDraft[]) {
+    const players = normalizePlayersDraft(nextPlayersDraft);
 
-    if (playerNames.length < 2) {
+    if (players.length < 2) {
       toast.error("At least 2 players are required");
       return;
     }
 
     const loading = toast.loading("Updating players...");
     try {
-      await updateTeam(tournamentId, String(team._id), { players: playerNames });
+      await updateTeam(tournamentId, String(team._id), { players });
       setEditingTeamId(null);
-      setEditingPlayersInput("");
+      setEditingPlayersDraft([]);
       toast.success("Team updated");
       await refreshDashboard();
     } catch (requestError) {
@@ -405,6 +474,7 @@ export default function ScorerTournamentPage() {
         teamBId,
         overs,
         ballsPerOver,
+        girlsOverEnabled,
       });
       toast.success("Match created");
       await refreshDashboard();
@@ -443,6 +513,8 @@ export default function ScorerTournamentPage() {
     const form = startByMatch[String(match._id)] || buildStartForm(match, teams);
     const battingTeamId = tossDerivedBattingTeam(match);
     const bowlingTeamId = tossDerivedBowlingTeam(match);
+    const battingTeam = teamById(teams, battingTeamId);
+    const bowlingTeam = teamById(teams, bowlingTeamId);
 
     if (!battingTeamId || !bowlingTeamId) {
       toast.error("Set toss first");
@@ -465,13 +537,57 @@ export default function ScorerTournamentPage() {
       return;
     }
 
+    if (!battingTeam || !bowlingTeam) {
+      toast.error("Teams unavailable");
+      return;
+    }
+
+    const battingSquadIds = buildSquad(battingTeam, [form.strikerId, form.nonStrikerId, ...form.battingPlayerIds], 11);
+    const bowlingSquadIds = buildSquad(bowlingTeam, [form.bowlerId, ...form.bowlingPlayerIds], 11);
+
+    if (battingSquadIds.length < 6) {
+      toast.error("Batting team must have at least 6 players");
+      return;
+    }
+    if (bowlingSquadIds.length < 6) {
+      toast.error("Bowling team must have at least 6 players");
+      return;
+    }
+
+    const battingEligible = match.girlsOverEnabled
+      ? playersByGender(battingTeam, "F")
+      : playersByGender(battingTeam, "M");
+    const bowlingEligible = match.girlsOverEnabled
+      ? playersByGender(bowlingTeam, "F")
+      : playersByGender(bowlingTeam, "M");
+
+    if (
+      !battingEligible.includes(form.strikerId) ||
+      !battingEligible.includes(form.nonStrikerId)
+    ) {
+      toast.error(
+        match.girlsOverEnabled
+          ? "Girls-over start requires girl batters"
+          : "Normal match start requires boy batters",
+      );
+      return;
+    }
+    if (!bowlingEligible.includes(form.bowlerId)) {
+      toast.error(
+        match.girlsOverEnabled
+          ? "Girls-over start requires girl bowler"
+          : "Normal match start requires boy bowler",
+      );
+      return;
+    }
+
     const loading = toast.loading("Starting innings 1...");
     try {
       await startInnings(String(match._id), {
         battingTeamId,
         bowlingTeamId,
-        battingPlayerIds: form.battingPlayerIds,
-        bowlingPlayerIds: form.bowlingPlayerIds,
+        battingPlayerIds: battingSquadIds,
+        bowlingPlayerIds: bowlingSquadIds,
         strikerId: form.strikerId,
         nonStrikerId: form.nonStrikerId,
         bowlerId: form.bowlerId,
@@ -486,6 +602,11 @@ export default function ScorerTournamentPage() {
   }
 
   async function handleDeleteMatch(match: Match) {
+    if (match.status !== "UPCOMING") {
+      toast.error("Only upcoming matches can be deleted");
+      return;
+    }
+
     const confirmed = await confirmWithToast({
       message: `Delete match ${teamName(teams, match.teamAId)} vs ${teamName(teams, match.teamBId)}?`,
       confirmText: "Delete",
@@ -578,7 +699,7 @@ export default function ScorerTournamentPage() {
 
       {activeTab === "overview" ? (
         <>
-          <section className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <section className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-7">
             <article className="stat-tile">
               <div>
                 <p className="subtle">Total Teams</p>
@@ -593,13 +714,31 @@ export default function ScorerTournamentPage() {
             </article>
             <article className="stat-tile">
               <div>
-                <p className="subtle">Live Matches</p>
+                <p className="subtle">Needs Toss</p>
+                <p className="mt-1 text-3xl font-semibold">{upcomingNoToss.length}</p>
+              </div>
+            </article>
+            <article className="stat-tile">
+              <div>
+                <p className="subtle">Ready to Start</p>
+                <p className="mt-1 text-3xl font-semibold">{upcomingReadyStart.length}</p>
+              </div>
+            </article>
+            <article className="stat-tile">
+              <div>
+                <p className="subtle">Live</p>
                 <p className="mt-1 text-3xl font-semibold">{liveMatches.length}</p>
               </div>
             </article>
             <article className="stat-tile">
               <div>
-                <p className="subtle">Completed Matches</p>
+                <p className="subtle">Break</p>
+                <p className="mt-1 text-3xl font-semibold">{breakMatches.length}</p>
+              </div>
+            </article>
+            <article className="stat-tile">
+              <div>
+                <p className="subtle">Completed</p>
                 <p className="mt-1 text-3xl font-semibold">{completedMatches.length}</p>
               </div>
             </article>
@@ -679,6 +818,13 @@ export default function ScorerTournamentPage() {
                         return <p className="subtle mt-2">Toss teams unavailable</p>;
                       }
 
+                      const openingBatters = match.girlsOverEnabled
+                        ? playersByGender(battingTeam, "F")
+                        : playersByGender(battingTeam, "M");
+                      const openingBowlers = match.girlsOverEnabled
+                        ? playersByGender(bowlingTeam, "F")
+                        : playersByGender(bowlingTeam, "M");
+
                       return (
                         <>
                           <div className="mt-2 grid gap-2">
@@ -694,7 +840,7 @@ export default function ScorerTournamentPage() {
                                   }))
                                 }
                               >
-                                {startState.battingPlayerIds.map((playerId) => (
+                                {openingBatters.map((playerId) => (
                                   <option key={playerId} value={playerId}>
                                     {battingTeam.players.find((player) => String(player._id) === String(playerId))
                                       ?.name || playerId}
@@ -714,7 +860,7 @@ export default function ScorerTournamentPage() {
                                   }))
                                 }
                               >
-                                {startState.battingPlayerIds.map((playerId) => (
+                                {openingBatters.map((playerId) => (
                                   <option key={playerId} value={playerId}>
                                     {battingTeam.players.find((player) => String(player._id) === String(playerId))
                                       ?.name || playerId}
@@ -734,7 +880,7 @@ export default function ScorerTournamentPage() {
                                   }))
                                 }
                               >
-                                {startState.bowlingPlayerIds.map((playerId) => (
+                                {openingBowlers.map((playerId) => (
                                   <option key={playerId} value={playerId}>
                                     {bowlingTeam.players.find((player) => String(player._id) === String(playerId))
                                       ?.name || playerId}
@@ -816,12 +962,60 @@ export default function ScorerTournamentPage() {
                   className="h-16 w-16 rounded-xl object-cover ring-1 ring-slate-200"
                 />
               ) : null}
-              <textarea
-                className="field min-h-32"
-                placeholder="Players, one per line"
-                value={teamPlayersInput}
-                onChange={(event) => setTeamPlayersInput(event.target.value)}
-              />
+              <div className="space-y-2">
+                <p className="text-sm font-semibold text-slate-700">Players</p>
+                {teamPlayersDraft.map((player, index) => (
+                  <div key={`new-player-${index}`} className="grid gap-2 md:grid-cols-[1fr_120px_auto]">
+                    <input
+                      className="field"
+                      placeholder={`Player ${index + 1}`}
+                      value={player.name}
+                      onChange={(event) =>
+                        setTeamPlayersDraft((prev) =>
+                          prev.map((row, rowIndex) =>
+                            rowIndex === index ? { ...row, name: event.target.value } : row,
+                          ),
+                        )
+                      }
+                    />
+                    <select
+                      className="select"
+                      value={player.gender}
+                      onChange={(event) =>
+                        setTeamPlayersDraft((prev) =>
+                          prev.map((row, rowIndex) =>
+                            rowIndex === index
+                              ? { ...row, gender: event.target.value as "M" | "F" }
+                              : row,
+                          ),
+                        )
+                      }
+                    >
+                      <option value="M">Boy (M)</option>
+                      <option value="F">Girl (F)</option>
+                    </select>
+                    <button
+                      className="btn btn-secondary"
+                      type="button"
+                      onClick={() =>
+                        setTeamPlayersDraft((prev) =>
+                          prev.length > 2 ? prev.filter((_, rowIndex) => rowIndex !== index) : prev,
+                        )
+                      }
+                      disabled={teamPlayersDraft.length <= 2}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setTeamPlayersDraft((prev) => [...prev, blankPlayer()])}
+                >
+                  Add Player Row
+                </button>
+              </div>
               <div>
                 <button className="btn btn-primary" onClick={handleCreateTeam}>
                   <Plus className="h-4 w-4" />
@@ -844,7 +1038,7 @@ export default function ScorerTournamentPage() {
                         className="btn btn-secondary"
                         onClick={() => {
                           setEditingTeamId(null);
-                          setEditingPlayersInput("");
+                          setEditingPlayersDraft([]);
                         }}
                       >
                         Cancel
@@ -854,7 +1048,12 @@ export default function ScorerTournamentPage() {
                         className="btn btn-secondary"
                         onClick={() => {
                           setEditingTeamId(teamId);
-                          setEditingPlayersInput(team.players.map((player) => player.name).join("\n"));
+                          setEditingPlayersDraft(
+                            team.players.map((player) => ({
+                              name: player.name,
+                              gender: player.gender || "M",
+                            })),
+                          );
                         }}
                       >
                         Edit Players
@@ -892,12 +1091,59 @@ export default function ScorerTournamentPage() {
 
                   {editingTeamId === teamId ? (
                     <div className="mt-3 space-y-2">
-                      <textarea
-                        className="field min-h-32"
-                        value={editingPlayersInput}
-                        onChange={(event) => setEditingPlayersInput(event.target.value)}
-                      />
-                      <button className="btn btn-primary" onClick={() => savePlayersUpdate(team, editingPlayersInput)}>
+                      {editingPlayersDraft.map((player, index) => (
+                        <div key={`edit-player-${teamId}-${index}`} className="grid gap-2 md:grid-cols-[1fr_120px_auto]">
+                          <input
+                            className="field"
+                            value={player.name}
+                            onChange={(event) =>
+                              setEditingPlayersDraft((prev) =>
+                                prev.map((row, rowIndex) =>
+                                  rowIndex === index ? { ...row, name: event.target.value } : row,
+                                ),
+                              )
+                            }
+                          />
+                          <select
+                            className="select"
+                            value={player.gender}
+                            onChange={(event) =>
+                              setEditingPlayersDraft((prev) =>
+                                prev.map((row, rowIndex) =>
+                                  rowIndex === index
+                                    ? { ...row, gender: event.target.value as "M" | "F" }
+                                    : row,
+                                ),
+                              )
+                            }
+                          >
+                            <option value="M">Boy (M)</option>
+                            <option value="F">Girl (F)</option>
+                          </select>
+                          <button
+                            className="btn btn-secondary"
+                            type="button"
+                            onClick={() =>
+                              setEditingPlayersDraft((prev) =>
+                                prev.length > 2
+                                  ? prev.filter((_, rowIndex) => rowIndex !== index)
+                                  : prev,
+                              )
+                            }
+                            disabled={editingPlayersDraft.length <= 2}
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => setEditingPlayersDraft((prev) => [...prev, blankPlayer()])}
+                      >
+                        Add Player Row
+                      </button>
+                      <button className="btn btn-primary" onClick={() => savePlayersUpdate(team, editingPlayersDraft)}>
                         Save Players
                       </button>
                     </div>
@@ -917,7 +1163,9 @@ export default function ScorerTournamentPage() {
                       {expanded ? (
                         <ul className="mt-2 space-y-1 text-sm text-slate-600">
                           {team.players.map((player) => (
-                            <li key={String(player._id)}>{player.name}</li>
+                            <li key={String(player._id)}>
+                              {player.name} ({player.gender || "M"})
+                            </li>
                           ))}
                         </ul>
                       ) : null}
@@ -969,6 +1217,14 @@ export default function ScorerTournamentPage() {
                 onChange={(event) => setBallsPerOver(Number(event.target.value))}
                 placeholder="Balls per over"
               />
+              <label className="flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={girlsOverEnabled}
+                  onChange={(event) => setGirlsOverEnabled(event.target.checked)}
+                />
+                Enable girls-only first over
+              </label>
             </div>
             <button className="btn btn-primary mt-3" onClick={handleCreateMatch}>
               <Play className="h-4 w-4" />
@@ -997,6 +1253,14 @@ export default function ScorerTournamentPage() {
               const startState = startByMatch[String(match._id)] || buildStartForm(match, teams);
               const battingTeam = teamById(teams, tossDerivedBattingTeam(match));
               const bowlingTeam = teamById(teams, tossDerivedBowlingTeam(match));
+              const openingBatters =
+                battingTeam && match.girlsOverEnabled
+                  ? playersByGender(battingTeam, "F")
+                  : playersByGender(battingTeam, "M");
+              const openingBowlers =
+                bowlingTeam && match.girlsOverEnabled
+                  ? playersByGender(bowlingTeam, "F")
+                  : playersByGender(bowlingTeam, "M");
 
               return (
                 <article className="glass-card" key={String(match._id)}>
@@ -1008,6 +1272,11 @@ export default function ScorerTournamentPage() {
                       </h3>
                       <p className="subtle mt-1">
                         {match.overs} overs, {match.ballsPerOver} balls/over
+                      </p>
+                      <p className="subtle mt-1">
+                        {match.girlsOverEnabled
+                          ? "Girls-only first over enabled"
+                          : "Normal boys-only mode"}
                       </p>
                       <p className="subtle mt-1">
                         Toss:{" "}
@@ -1031,12 +1300,20 @@ export default function ScorerTournamentPage() {
                         Start Innings
                       </button>
                     ) : null}
-                    {match.status === "LIVE" || match.status === "INNINGS_BREAK" ? (
+                    {match.status === "LIVE" ? (
                       <Link
                         href={`/scorer/matches/${match._id}?tournamentId=${tournamentId}`}
                         className="btn btn-primary"
                       >
-                        Go score
+                        Go Score
+                      </Link>
+                    ) : null}
+                    {match.status === "INNINGS_BREAK" ? (
+                      <Link
+                        href={`/scorer/matches/${match._id}?tournamentId=${tournamentId}`}
+                        className="btn btn-primary"
+                      >
+                        Start Innings 2
                       </Link>
                     ) : null}
                     {match.status === "COMPLETED" ? (
@@ -1044,16 +1321,18 @@ export default function ScorerTournamentPage() {
                         href={`/scorer/matches/${match._id}?tournamentId=${tournamentId}`}
                         className="btn btn-primary"
                       >
-                        View
+                        View Summary
                       </Link>
                     ) : null}
                     <Link href={`/matches/${match._id}?tournamentId=${tournamentId}`} className="btn btn-secondary">
                       Viewer
                     </Link>
-                    <button className="btn btn-danger" onClick={() => handleDeleteMatch(match)}>
-                      <Trash2 className="h-4 w-4" />
-                      Delete
-                    </button>
+                    {match.status === "UPCOMING" ? (
+                      <button className="btn btn-danger" onClick={() => handleDeleteMatch(match)}>
+                        <Trash2 className="h-4 w-4" />
+                        Delete
+                      </button>
+                    ) : null}
                   </div>
 
                   {isNeedsToss(match) ? (
@@ -1121,7 +1400,7 @@ export default function ScorerTournamentPage() {
                                 }))
                               }
                             >
-                              {startState.battingPlayerIds.map((playerId) => (
+                              {openingBatters.map((playerId) => (
                                 <option key={playerId} value={playerId}>
                                   {battingTeam.players.find((player) => String(player._id) === String(playerId))
                                     ?.name || playerId}
@@ -1141,7 +1420,7 @@ export default function ScorerTournamentPage() {
                                 }))
                               }
                             >
-                              {startState.battingPlayerIds.map((playerId) => (
+                              {openingBatters.map((playerId) => (
                                 <option key={playerId} value={playerId}>
                                   {battingTeam.players.find((player) => String(player._id) === String(playerId))
                                     ?.name || playerId}
@@ -1161,7 +1440,7 @@ export default function ScorerTournamentPage() {
                                 }))
                               }
                             >
-                              {startState.bowlingPlayerIds.map((playerId) => (
+                              {openingBowlers.map((playerId) => (
                                 <option key={playerId} value={playerId}>
                                   {bowlingTeam.players.find((player) => String(player._id) === String(playerId))
                                     ?.name || playerId}

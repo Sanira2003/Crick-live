@@ -9,18 +9,22 @@ import { verifyPin } from "../utils/hash.js";
 import { getDb } from "../db.js";
 import { ObjectId } from "mongodb";
 
-export async function postAdminLogin(req, res) {
-  const { password } = req.body || {};
-  if (!password || typeof password !== "string") {
-    return res.status(400).json({ ok: false, message: "password is required" });
+export async function postAdminAuth(req, res) {
+  const providedPin = req.body?.pin ?? req.body?.password;
+  if (!providedPin || typeof providedPin !== "string") {
+    return res.status(400).json({ ok: false, message: "pin is required" });
   }
 
-  const configuredHash = process.env.ADMIN_PASSWORD_HASH;
-  const configuredPassword = process.env.ADMIN_PASSWORD;
+  const configuredHash =
+    process.env.SUPER_ADMIN_PIN_HASH || process.env.ADMIN_PASSWORD_HASH;
+  const configuredPin =
+    process.env.SUPER_ADMIN_PIN ||
+    process.env.SUPER_ADMIN_PASSWORD ||
+    process.env.ADMIN_PASSWORD;
 
-  if (!configuredHash && !configuredPassword) {
+  if (!configuredHash && !configuredPin) {
     console.error(
-      "[admin] Missing ADMIN_PASSWORD or ADMIN_PASSWORD_HASH env var",
+      "[admin] Missing SUPER_ADMIN_PIN (or SUPER_ADMIN_PASSWORD)",
     );
     return res.status(500).json({
       ok: false,
@@ -29,11 +33,11 @@ export async function postAdminLogin(req, res) {
   }
 
   const ok = configuredHash
-    ? await verifyPin(password, configuredHash)
-    : password === configuredPassword;
+    ? await verifyPin(providedPin, configuredHash)
+    : providedPin === configuredPin;
 
   if (!ok) {
-    return res.status(401).json({ ok: false, message: "Invalid admin password" });
+    return res.status(401).json({ ok: false, message: "Invalid admin pin" });
   }
 
   const token = signAdminToken({ admin: true });

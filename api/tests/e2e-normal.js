@@ -1,0 +1,224 @@
+const BASE = process.env.API_BASE || "http://localhost:4000";
+
+const steps = [];
+
+function record(ok, name, detail = "") {
+  steps.push({ ok, name, detail });
+  console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` :: ${detail}` : ""}`);
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+async function request(method, path, { token, body, expectedStatus } = {}) {
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const res = await fetch(`${BASE}${path}`, {
+    method,
+    headers,
+    body: body == null ? undefined : JSON.stringify(body),
+  });
+
+  const text = await res.text();
+  const json = text ? JSON.parse(text) : null;
+
+  if (typeof expectedStatus === "number") {
+    assert(
+      res.status === expectedStatus,
+      `${method} ${path} expected ${expectedStatus}, got ${res.status}: ${text}`,
+    );
+  }
+
+  return { status: res.status, json, raw: text };
+}
+
+function findPlayer(team, name) {
+  const player = (team.players || []).find((p) => p.name === name);
+  if (!player) {
+    throw new Error(`Player ${name} not found in ${team.name}`);
+  }
+  return String(player._id);
+}
+
+async function main() {
+  const runId = Date.now();
+  let tournamentId = null;
+  let token = null;
+
+  try {
+    const createTournament = await request("POST", "/tournaments", {
+      expectedStatus: 201,
+      body: {
+        name: `Normal E2E ${runId}`,
+        scorerPin: "1234",
+      },
+    });
+    tournamentId = String(createTournament.json.data._id);
+    record(true, "create tournament", `tournamentId=${tournamentId}`);
+
+    const auth = await request("POST", `/tournaments/${tournamentId}/auth`, {
+      expectedStatus: 200,
+      body: { pin: "1234" },
+    });
+    token = auth.json.data.token;
+    assert(token, "missing scorer token");
+    record(true, "auth tournament");
+
+    const teamABody = {
+      name: `Team A ${runId}`,
+      players: [
+        { name: "A_G1", gender: "F" },
+        { name: "A_G2", gender: "F" },
+        { name: "A_B1", gender: "M" },
+        { name: "A_B2", gender: "M" },
+        { name: "A_B3", gender: "M" },
+        { name: "A_B4", gender: "M" },
+      ],
+    };
+
+    const teamBBody = {
+      name: `Team B ${runId}`,
+      players: [
+        { name: "B_G1", gender: "F" },
+        { name: "B_G2", gender: "F" },
+        { name: "B_B1", gender: "M" },
+        { name: "B_B2", gender: "M" },
+        { name: "B_B3", gender: "M" },
+        { name: "B_B4", gender: "M" },
+      ],
+    };
+
+    const teamARes = await request("POST", `/tournaments/${tournamentId}/teams`, {
+      token,
+      expectedStatus: 201,
+      body: teamABody,
+    });
+    const teamBRes = await request("POST", `/tournaments/${tournamentId}/teams`, {
+      token,
+      expectedStatus: 201,
+      body: teamBBody,
+    });
+
+    const teamA = teamARes.json.data;
+    const teamB = teamBRes.json.data;
+    record(true, "create teams", `${teamA.name} & ${teamB.name}`);
+
+    const matchRes = await request("POST", `/tournaments/${tournamentId}/matches`, {
+      token,
+      expectedStatus: 201,
+      body: {
+        teamAId: String(teamA._id),
+        teamBId: String(teamB._id),
+        overs: 1,
+        ballsPerOver: 6,
+        girlsOverEnabled: false,
+      },
+    });
+    const matchId = String(matchRes.json.data._id);
+    record(true, "create normal match", `matchId=${matchId}`);
+
+    await request("POST", `/matches/${matchId}/toss`, {
+      token,
+      expectedStatus: 200,
+      body: {
+        tossWinnerTeamId: String(teamA._id),
+        decision: "BAT",
+      },
+    });
+    record(true, "do toss");
+
+    const battingIds = (teamA.players || []).map((p) => String(p._id));
+    const bowlingIds = (teamB.players || []).map((p) => String(p._id));
+
+    const invalidStart = await request("POST", `/matches/${matchId}/start-innings`, {
+      token,
+      expectedStatus: 400,
+      body: {
+        battingTeamId: String(teamA._id),
+        bowlingTeamId: String(teamB._id),
+        battingPlayerIds: battingIds,
+        bowlingPlayerIds: bowlingIds,
+        strikerId: findPlayer(teamA, "A_G1"),
+        nonStrikerId: findPlayer(teamA, "A_B1"),
+        bowlerId: findPlayer(teamB, "B_B1"),
+      },
+    });
+    assert(invalidStart.json?.ok === false, "girl striker should be rejected in normal match");
+    record(true, "backend rejects girl striker in normal mode");
+
+    await request("POST", `/matches/${matchId}/start-innings`, {
+      token,
+      expectedStatus: 200,
+      body: {
+        battingTeamId: String(teamA._id),
+        bowlingTeamId: String(teamB._id),
+        battingPlayerIds: battingIds,
+        bowlingPlayerIds: bowlingIds,
+        strikerId: findPlayer(teamA, "A_B1"),
+        nonStrikerId: findPlayer(teamA, "A_B2"),
+        bowlerId: findPlayer(teamB, "B_B1"),
+      },
+    });
+    record(true, "start innings 1");
+
+    for (let i = 0; i < 6; i += 1) {
+      await request("POST", `/matches/${matchId}/ball`, {
+        token,
+        expectedStatus: 201,
+        body: {
+          runsOffBat: 0,
+          extras: { type: "NONE", base: 0, runs: 0 },
+        },
+      });
+    }
+    const inningsBreak = await request("GET", `/matches/${matchId}`, { expectedStatus: 200 });
+    assert(inningsBreak.json.data.status === "INNINGS_BREAK", "expected innings break");
+    record(true, "complete innings 1");
+
+    await request("POST", `/matches/${matchId}/start-innings-2`, {
+      token,
+      expectedStatus: 200,
+      body: {
+        strikerId: findPlayer(teamB, "B_B1"),
+        nonStrikerId: findPlayer(teamB, "B_B2"),
+        bowlerId: findPlayer(teamA, "A_B1"),
+      },
+    });
+    record(true, "start innings 2");
+
+    const completed = await request("POST", `/matches/${matchId}/ball`, {
+      token,
+      expectedStatus: 201,
+      body: {
+        runsOffBat: 1,
+        extras: { type: "NONE", base: 0, runs: 0 },
+      },
+    });
+    assert(completed.json.data.match.status === "COMPLETED", "expected match completed");
+    record(true, "complete match");
+
+    const dashboard = await request("GET", `/tournaments/${tournamentId}/dashboard`, {
+      expectedStatus: 200,
+    });
+    assert(Array.isArray(dashboard.json.data.standings), "standings missing");
+    assert(dashboard.json.data.standings.length >= 2, "standings should include both teams");
+    assert(Array.isArray(dashboard.json.data.topBatters), "top batters missing");
+    record(true, "verify dashboard standings/stats");
+
+    await request("DELETE", `/tournaments/${tournamentId}`, {
+      token,
+      expectedStatus: 200,
+    });
+    record(true, "cleanup tournament delete");
+  } catch (err) {
+    record(false, "e2e-normal", err.message || String(err));
+    throw err;
+  } finally {
+    const failed = steps.filter((s) => !s.ok).length;
+    console.log(`SUMMARY PASS=${steps.length - failed} FAIL=${failed}`);
+  }
+}
+
+main().catch(() => process.exit(1));

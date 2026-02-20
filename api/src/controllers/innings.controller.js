@@ -3,6 +3,11 @@ import { getMatch } from "../repos/matchById.repo.js";
 import { setMatchStatusAndState } from "../repos/matchEngine.repo.js";
 import { emitMatchUpdate, emitTournamentUpdated } from "../socket.js";
 import { computeLiveStateMetrics } from "../stats/liveState.service.js";
+import {
+  girlsPhaseForMatch,
+  inningsGenderBuckets,
+  PHASE_GIRLS,
+} from "../utils/girlsOver.js";
 
 function isObjectIdStr(x) {
   return typeof x === "string" && ObjectId.isValid(x);
@@ -60,8 +65,17 @@ export async function postStartInnings2(req, res) {
   const battingTeamId = prevInnings.bowlingTeamId;
   const bowlingTeamId = prevInnings.battingTeamId;
 
-  const battingPlayerIds = prevInnings.bowlingPlayerIds;
-  const bowlingPlayerIds = prevInnings.battingPlayerIds;
+  const battingPlayerIds = (prevInnings.bowlingPlayerIds || []).map((id) =>
+    String(id),
+  );
+  const bowlingPlayerIds = (prevInnings.battingPlayerIds || []).map((id) =>
+    String(id),
+  );
+  const prevGenderBuckets = inningsGenderBuckets(prevInnings);
+  const battingMalePlayerIds = prevGenderBuckets.bowlingMalePlayerIds;
+  const battingFemalePlayerIds = prevGenderBuckets.bowlingFemalePlayerIds;
+  const bowlingMalePlayerIds = prevGenderBuckets.battingMalePlayerIds;
+  const bowlingFemalePlayerIds = prevGenderBuckets.battingFemalePlayerIds;
 
   if (
     !battingPlayerIds.includes(strikerId) ||
@@ -78,6 +92,41 @@ export async function postStartInnings2(req, res) {
       .json({ ok: false, message: "Bowler must be from bowling team players" });
   }
 
+  const phase = girlsPhaseForMatch(match);
+  if (phase === PHASE_GIRLS && match.girlsOverEnabled) {
+    if (
+      !battingFemalePlayerIds.includes(strikerId) ||
+      !battingFemalePlayerIds.includes(nonStrikerId)
+    ) {
+      return res.status(400).json({
+        ok: false,
+        message: "Girls phase requires striker/non-striker from girls only",
+      });
+    }
+    if (!bowlingFemalePlayerIds.includes(bowlerId)) {
+      return res.status(400).json({
+        ok: false,
+        message: "Girls phase requires bowler from girls only",
+      });
+    }
+  } else {
+    if (
+      !battingMalePlayerIds.includes(strikerId) ||
+      !battingMalePlayerIds.includes(nonStrikerId)
+    ) {
+      return res.status(400).json({
+        ok: false,
+        message: "Only boys can bat in BOYS phase",
+      });
+    }
+    if (!bowlingMalePlayerIds.includes(bowlerId)) {
+      return res.status(400).json({
+        ok: false,
+        message: "Only boys can bowl in BOYS phase",
+      });
+    }
+  }
+
   const target = Number(i1.runs) + 1;
 
   const newInnings = {
@@ -86,14 +135,21 @@ export async function postStartInnings2(req, res) {
     bowlingTeamId,
     battingPlayerIds,
     bowlingPlayerIds,
+    battingMalePlayerIds,
+    battingFemalePlayerIds,
+    bowlingMalePlayerIds,
+    bowlingFemalePlayerIds,
     starts: {
       ...(prevInnings.starts || {}),
-      2: { strikerId, nonStrikerId, bowlerId },
+      2: { strikerId, nonStrikerId, bowlerId, phase },
     },
   };
 
   const newState = {
     inningsNo: 2,
+    girlsOverEnabled: !!match.girlsOverEnabled,
+    phase,
+    girlsPhaseBallsConsumed: 0,
     battingTeamId,
     bowlingTeamId,
 

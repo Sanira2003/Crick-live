@@ -17,6 +17,7 @@ export interface TournamentCreateResponse extends Tournament {
 export interface TeamPlayer {
   _id: string;
   name: string;
+  gender: "M" | "F";
 }
 
 export interface Team {
@@ -37,7 +38,7 @@ export interface MatchToss {
 
 export interface MatchAwaiting {
   end: "STRIKER_END" | "NON_STRIKER_END";
-  outBatterId: string;
+  outBatterId: string | null;
   kind: string;
 }
 
@@ -47,6 +48,7 @@ export interface MatchLastBall {
   legal: boolean;
   runsOffBat: number;
   overthrowRuns: number;
+  phase?: "GIRLS" | "BOYS";
   extras?: {
     type: "NONE" | "WIDE" | "NOBALL" | "BYE" | "LEG_BYE";
     base: number;
@@ -63,6 +65,9 @@ export interface MatchLastBall {
 
 export interface MatchCurrentState {
   inningsNo: 1 | 2;
+  phase: "GIRLS" | "BOYS";
+  girlsOverEnabled: boolean;
+  girlsPhaseBallsConsumed?: number;
   battingTeamId: string;
   bowlingTeamId: string;
   strikerId: string | null;
@@ -116,12 +121,17 @@ export interface MatchInningsConfig {
   bowlingTeamId: string;
   battingPlayerIds: string[];
   bowlingPlayerIds: string[];
+  battingMalePlayerIds?: string[];
+  battingFemalePlayerIds?: string[];
+  bowlingMalePlayerIds?: string[];
+  bowlingFemalePlayerIds?: string[];
   starts?: {
     [k: number]: {
       strikerId: string;
       nonStrikerId: string;
       bowlerId: string;
       bowlerSetAtBall?: number;
+      phase?: "GIRLS" | "BOYS";
     };
   };
 }
@@ -153,6 +163,7 @@ export interface Match {
   overs: number;
   ballsPerOver: number;
   allowLbw?: boolean;
+  girlsOverEnabled?: boolean;
   status: MatchStatus;
   toss?: MatchToss;
   innings?: MatchInningsConfig;
@@ -223,6 +234,7 @@ export interface DeliveryRecord {
   kind: "BALL" | "SET_BATTER" | "SET_BOWLER";
   matchId: string;
   inningsNo: 1 | 2;
+  phase?: "GIRLS" | "BOYS";
   seq: number;
   strikerId?: string;
   nonStrikerId?: string;

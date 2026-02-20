@@ -3,6 +3,8 @@ import { Server } from "socket.io";
 let io = null;
 
 export function initSocket(httpServer, clientOrigin) {
+  if (io) return io;
+
   io = new Server(httpServer, {
     cors: {
       origin: clientOrigin,

@@ -92,7 +92,7 @@ export default function HomePage() {
           </Link>
         </div>
         <div className="mt-3">
-          <Link href="/admin/login" className="btn btn-secondary w-full sm:w-auto">
+          <Link href="/super-admin" className="btn btn-secondary w-full sm:w-auto">
             <Lock className="h-4 w-4" />
             Super Admin
           </Link>

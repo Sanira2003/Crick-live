@@ -4,6 +4,32 @@ import {
   updateTeamPlayers,
 } from "../repos/teams.repo.js";
 import { emitTournamentUpdated } from "../socket.js";
+import { normalizeGender } from "../utils/girlsOver.js";
+
+function validatePlayersPayload(players) {
+  if (!Array.isArray(players)) {
+    return "players must be an array";
+  }
+
+  for (const player of players) {
+    if (!player || typeof player !== "object" || Array.isArray(player)) {
+      return "Each player must be an object with name and gender";
+    }
+
+    const name =
+      typeof player.name === "string" ? player.name.trim() : "";
+    if (!name) {
+      return "Each player name is required";
+    }
+
+    const rawGender = String(player.gender || "").trim().toUpperCase();
+    if (!["M", "F"].includes(rawGender)) {
+      return "Each player gender must be M or F";
+    }
+  }
+
+  return null;
+}
 
 export async function getTeams(req, res) {
   const { tournamentId } = req.params;
@@ -21,6 +47,10 @@ export async function postTeam(req, res) {
   }
   if (typeof logoUrl !== "undefined" && typeof logoUrl !== "string") {
     return res.status(400).json({ ok: false, message: "logoUrl must be a string" });
+  }
+  const playersValidation = validatePlayersPayload(players);
+  if (playersValidation) {
+    return res.status(400).json({ ok: false, message: playersValidation });
   }
 
   try {
@@ -50,8 +80,11 @@ export async function patchTeam(req, res) {
       message: "players or logoUrl must be provided",
     });
   }
-  if (hasPlayers && !Array.isArray(players)) {
-    return res.status(400).json({ ok: false, message: "players must be an array" });
+  if (hasPlayers) {
+    const playersValidation = validatePlayersPayload(players);
+    if (playersValidation) {
+      return res.status(400).json({ ok: false, message: playersValidation });
+    }
   }
   if (hasLogoUrl && typeof logoUrl !== "string") {
     return res.status(400).json({ ok: false, message: "logoUrl must be a string" });

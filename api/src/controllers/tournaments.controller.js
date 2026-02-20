@@ -35,6 +35,11 @@ export async function postTournament(req, res) {
   if (!resolvedPin || typeof resolvedPin !== "string") {
     return res.status(400).json({ ok: false, message: "scorerPin is required" });
   }
+  if (!/^\d{4,}$/.test(resolvedPin.trim())) {
+    return res
+      .status(400)
+      .json({ ok: false, message: "scorerPin must be at least 4 digits" });
+  }
   if (typeof allowLbw !== "undefined" && typeof allowLbw !== "boolean") {
     return res.status(400).json({ ok: false, message: "allowLbw must be boolean" });
   }

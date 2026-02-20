@@ -14,6 +14,10 @@ import bowlerRoutes from "./routes/bowler.routes.js";
 import inningsRoutes from "./routes/innings.routes.js";
 import { initSocket } from "./socket.js";
 
+if (!process.env.JWT_SECRET) {
+  throw new Error("Missing JWT_SECRET. Server cannot start without JWT_SECRET.");
+}
+
 const app = express();
 app.use(express.json());
 

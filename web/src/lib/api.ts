@@ -166,7 +166,7 @@ export function deleteTournamentAsAdmin(tournamentId: string, adminToken: string
     teamsDeletedCount: number;
     matchesDeletedCount: number;
     deliveriesDeletedCount: number;
-  }>(`/tournaments/${tournamentId}`, {
+  }>(`/admin/tournaments/${tournamentId}`, {
     method: "DELETE",
     auth: false,
     headers: {
@@ -181,7 +181,11 @@ export function getTournamentTeams(tournamentId: string) {
 
 export function createTeam(
   tournamentId: string,
-  input: { name: string; logoUrl?: string; players: string[] },
+  input: {
+    name: string;
+    logoUrl?: string;
+    players: Array<{ name: string; gender: "M" | "F" }>;
+  },
 ) {
   return request(`/tournaments/${tournamentId}/teams`, {
     method: "POST",
@@ -190,7 +194,11 @@ export function createTeam(
   });
 }
 
-export function updateTeamPlayers(tournamentId: string, teamId: string, players: string[]) {
+export function updateTeamPlayers(
+  tournamentId: string,
+  teamId: string,
+  players: Array<{ name: string; gender: "M" | "F" }>,
+) {
   return request(`/tournaments/${tournamentId}/teams/${teamId}`, {
     method: "PATCH",
     body: { players },
@@ -201,7 +209,10 @@ export function updateTeamPlayers(tournamentId: string, teamId: string, players:
 export function updateTeam(
   tournamentId: string,
   teamId: string,
-  input: { players?: string[]; logoUrl?: string },
+  input: {
+    players?: Array<{ name: string; gender: "M" | "F" }>;
+    logoUrl?: string;
+  },
 ) {
   return request(`/tournaments/${tournamentId}/teams/${teamId}`, {
     method: "PATCH",
@@ -226,6 +237,7 @@ export function createMatch(
     overs: number;
     ballsPerOver: number;
     allowLbw?: boolean;
+    girlsOverEnabled?: boolean;
   },
 ) {
   return request<Match>(`/tournaments/${tournamentId}/matches`, {
@@ -346,9 +358,9 @@ export function deleteAdminTournament(tournamentId: string, superAdminToken: str
 }
 
 export function adminLogin(password: string) {
-  return request<{ token: string; expiresIn: string }>("/admin/login", {
+  return request<{ token: string; expiresIn: string }>("/admin/auth", {
     method: "POST",
-    body: { password },
+    body: { pin: password },
     auth: false,
   });
 }

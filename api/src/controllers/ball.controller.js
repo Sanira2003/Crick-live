@@ -18,6 +18,15 @@ import {
   computeLiveStateMetrics,
   resultTextFromResult,
 } from "../stats/liveState.service.js";
+import {
+  countMaleWickets,
+  eligibleBattersForPhase,
+  eligibleBowlersForPhase,
+  girlsPhaseForMatch,
+  inningsGenderBuckets,
+  PHASE_BOYS,
+  PHASE_GIRLS,
+} from "../utils/girlsOver.js";
 
 const EXTRAS = ["NONE", "WIDE", "NOBALL", "BYE", "LEG_BYE"];
 const WICKETS = ["BOWLED", "CAUGHT", "STUMPED", "RUNOUT", "HIT_WICKET", "LBW"];
@@ -39,18 +48,19 @@ function maxLegalBalls(match) {
   return (match.overs || 0) * (match.ballsPerOver || 0);
 }
 
-function battingCountFromMatch(match) {
-  return (match.innings?.battingPlayerIds || []).length;
+function battingMalePlayerIds(match) {
+  const buckets = inningsGenderBuckets(match?.innings);
+  return buckets.battingMalePlayerIds;
 }
 
-function computeResult(match, innings1Runs, innings2State) {
+function computeResult(match, innings1Runs, innings2State, innings2Records) {
   const chasingRuns = innings2State.runs;
-
-  const batCount = (match.innings?.battingPlayerIds || []).length;
-  const wicketsLost = innings2State.wickets;
+  const maleIds = battingMalePlayerIds(match);
+  const maleCount = maleIds.length;
+  const maleWickets = countMaleWickets(innings2Records, maleIds);
 
   if (innings2State.target != null && chasingRuns >= innings2State.target) {
-    const wktsRemaining = Math.max(0, batCount - 1 - wicketsLost);
+    const wktsRemaining = Math.max(0, maleCount - 1 - maleWickets);
     return {
       winnerTeamId: innings2State.battingTeamId,
       wonBy: "WICKETS",
@@ -92,9 +102,28 @@ function withLiveMetrics(match, state, records) {
   };
 }
 
+function ensureLastOverBowlerForConsumedGirlsOver(state, records) {
+  if (state?.lastOverBowlerId) return state;
+  if (!state?.girlsOverEnabled) return state;
+  if (state.phase !== PHASE_BOYS) return state;
+  if (!state.girlsPhaseBallsConsumed) return state;
+  if (!state.ballsPerOver || state.balls < state.ballsPerOver) return state;
+
+  for (let i = (records || []).length - 1; i >= 0; i -= 1) {
+    const record = records[i];
+    if (record?.kind !== "BALL") continue;
+    if (!record.legal) continue;
+    if (!record.bowlerId) continue;
+    return { ...state, lastOverBowlerId: String(record.bowlerId) };
+  }
+
+  return state;
+}
+
 function computeAwaitingBowler(state) {
   if (!state) return false;
   if (state.awaiting) return false;
+
   const balls = state.balls || 0;
   const bpo = state.ballsPerOver;
   if (!bpo || balls === 0) return false;
@@ -108,6 +137,60 @@ function computeAwaitingBowler(state) {
   return bowlerSetAtBall !== balls;
 }
 
+function maybeSwapEnds(strikerId, nonStrikerId) {
+  if (!strikerId || !nonStrikerId) return [strikerId, nonStrikerId];
+  return [nonStrikerId, strikerId];
+}
+
+function resolveOutEnd(state, outBatterId) {
+  if (!outBatterId) return null;
+  const outId = String(outBatterId);
+  if (state?.strikerId && String(state.strikerId) === outId) return "STRIKER_END";
+  if (state?.nonStrikerId && String(state.nonStrikerId) === outId)
+    return "NON_STRIKER_END";
+  return null;
+}
+
+function buildMissingBatterAwaiting(state) {
+  if (!state || state.phase !== PHASE_BOYS) return null;
+  if (!state.strikerId) {
+    return {
+      end: "STRIKER_END",
+      outBatterId: null,
+      kind: "PHASE_SWITCH",
+    };
+  }
+  if (!state.nonStrikerId) {
+    return {
+      end: "NON_STRIKER_END",
+      outBatterId: null,
+      kind: "PHASE_SWITCH",
+    };
+  }
+  return null;
+}
+
+function applyGirlsPhaseTransition(state, { forceConsume = false } = {}) {
+  if (!state?.girlsOverEnabled || state.phase !== PHASE_GIRLS) return state;
+
+  const next = { ...state, phase: PHASE_BOYS };
+
+  const bpo = next.ballsPerOver || 6;
+  if (forceConsume && next.balls < bpo) {
+    const consumed = bpo - next.balls;
+    next.girlsPhaseBallsConsumed = consumed;
+    next.balls = bpo;
+    next.overs = Math.floor(next.balls / bpo);
+  }
+
+  // Girls can only participate in first over. BOYS phase needs fresh batters.
+  next.strikerId = null;
+  next.nonStrikerId = null;
+  next.awaiting = buildMissingBatterAwaiting(next);
+  next.awaitingBowler = false;
+  return next;
+}
+
 /**
  * Replay ALL records:
  * - BALL: scoring + strike + wicket + over-end strike swap
@@ -115,12 +198,14 @@ function computeAwaitingBowler(state) {
  * - SET_BOWLER: sets bowler + clears awaitingBowler
  */
 function replayState(baseState, records) {
-  // If we have at least one BALL record, use its striker/nonStriker/bowler as seed (prevents “wrong base” bugs)
   const firstBall = records.find((r) => r.kind === "BALL");
   const seedStriker = firstBall?.strikerId ?? baseState.strikerId ?? null;
   const seedNonStriker =
     firstBall?.nonStrikerId ?? baseState.nonStrikerId ?? null;
   const seedBowler = firstBall?.bowlerId ?? baseState.bowlerId ?? null;
+
+  const outSet = new Set();
+  let girlsWickets = 0;
 
   let state = {
     ...baseState,
@@ -135,33 +220,38 @@ function replayState(baseState, records) {
     overs: 0,
     lastBall: null,
 
-    awaiting: null, // { end, outBatterId, kind }
+    awaiting: null,
     awaitingBowler: false,
     bowlerSetAtBall: Number.isInteger(baseState.bowlerSetAtBall)
       ? baseState.bowlerSetAtBall
       : 0,
+    phase: baseState.phase || girlsPhaseForMatch(baseState),
+    girlsOverEnabled: !!baseState.girlsOverEnabled,
+    girlsPhaseBallsConsumed: 0,
+    outBatterIds: [],
   };
 
   for (const r of records) {
     if (r.kind === "SET_BATTER") {
-      // apply only if it matches the expected end
       if (r.end === "STRIKER_END") state.strikerId = r.batterId;
       if (r.end === "NON_STRIKER_END") state.nonStrikerId = r.batterId;
-      state.awaiting = null;
-      // after batter set, recompute awaitingBowler from current ball count
-      state.awaitingBowler = computeAwaitingBowler(state);
+
+      state.awaiting = buildMissingBatterAwaiting(state);
+      state.awaitingBowler = state.awaiting ? false : computeAwaitingBowler(state);
       continue;
     }
 
     if (r.kind === "SET_BOWLER") {
       state.bowlerId = r.bowlerId;
-      state.bowlerSetAtBall = state.balls; // mark selected at this boundary
-      state.awaitingBowler = false;
+      state.bowlerSetAtBall = state.balls;
+      state.awaiting = buildMissingBatterAwaiting(state);
+      state.awaitingBowler = state.awaiting ? false : false;
       continue;
     }
 
-    // default: treat as BALL
     const d = r;
+    const deliveryPhase = d.phase || state.phase || girlsPhaseForMatch(state);
+    state.phase = deliveryPhase === PHASE_GIRLS ? PHASE_GIRLS : PHASE_BOYS;
 
     const total =
       (d.runsOffBat || 0) +
@@ -171,14 +261,11 @@ function replayState(baseState, records) {
 
     state.runs += total;
 
-    // legal balls advance ball count
     if (d.legal) {
       state.balls += 1;
       state.overs = Math.floor(state.balls / state.ballsPerOver);
     }
 
-    // Strike swap parity:
-    // IMPORTANT: base (the +1 for wide/no-ball) does NOT swap strike.
     const paritySource =
       (d.runsOffBat || 0) + (d.overthrowRuns || 0) + (d.extras?.runs || 0);
 
@@ -186,32 +273,60 @@ function replayState(baseState, records) {
     let nonStrikerId = state.nonStrikerId;
 
     if (paritySource % 2 === 1) {
-      [strikerId, nonStrikerId] = [nonStrikerId, strikerId];
+      [strikerId, nonStrikerId] = maybeSwapEnds(strikerId, nonStrikerId);
     }
 
-    // over-end swap (only on legal ball)
     const overEnded = d.legal && state.balls % state.ballsPerOver === 0;
     if (overEnded) {
-      [strikerId, nonStrikerId] = [nonStrikerId, strikerId];
+      [strikerId, nonStrikerId] = maybeSwapEnds(strikerId, nonStrikerId);
+      if (state.bowlerId) state.lastOverBowlerId = state.bowlerId;
     }
 
     state.strikerId = strikerId;
     state.nonStrikerId = nonStrikerId;
 
-    // wicket -> create awaiting & clear the correct end
     if (d.wicket?.kind) {
       state.wickets += 1;
 
-      if (d.wicket.newBatterEnd && d.wicket.outBatterId) {
+      const outBatterId = d.wicket?.outBatterId
+        ? String(d.wicket.outBatterId)
+        : null;
+      if (outBatterId) outSet.add(outBatterId);
+      const resolvedOutEnd = resolveOutEnd(state, outBatterId);
+
+      if (deliveryPhase === PHASE_GIRLS && state.girlsOverEnabled) {
+        girlsWickets += 1;
+
+        if (resolvedOutEnd === "STRIKER_END") {
+          state.strikerId = null;
+        } else if (resolvedOutEnd === "NON_STRIKER_END") {
+          state.nonStrikerId = null;
+        } else if (d.wicket.outRole === "STRIKER") {
+          state.strikerId = null;
+        } else if (d.wicket.outRole === "NON_STRIKER") {
+          state.nonStrikerId = null;
+        }
+
+        if (!state.strikerId && state.nonStrikerId) {
+          state.strikerId = state.nonStrikerId;
+          state.nonStrikerId = null;
+        }
+
+        state.awaiting = null;
+      } else if (outBatterId) {
+        const newBatterEnd =
+          d.wicket.kind === "RUNOUT"
+            ? d.wicket.newBatterEnd || resolvedOutEnd || "STRIKER_END"
+            : resolvedOutEnd || d.wicket.newBatterEnd || "STRIKER_END";
+
         state.awaiting = {
-          end: d.wicket.newBatterEnd,
-          outBatterId: d.wicket.outBatterId,
+          end: newBatterEnd,
+          outBatterId,
           kind: d.wicket.kind,
         };
 
-        if (d.wicket.newBatterEnd === "STRIKER_END") state.strikerId = null;
-        if (d.wicket.newBatterEnd === "NON_STRIKER_END")
-          state.nonStrikerId = null;
+        if (newBatterEnd === "STRIKER_END") state.strikerId = null;
+        if (newBatterEnd === "NON_STRIKER_END") state.nonStrikerId = null;
       }
     }
 
@@ -223,13 +338,28 @@ function replayState(baseState, records) {
       overthrowRuns: d.overthrowRuns || 0,
       extras: d.extras,
       wicket: d.wicket,
+      phase: deliveryPhase,
     };
 
-    // after any ball, compute awaitingBowler (but if awaiting batter, bowler lock should be false)
-    state.awaitingBowler = computeAwaitingBowler(state);
-    if (state.awaiting) state.awaitingBowler = false;
+    if (state.girlsOverEnabled && state.phase === PHASE_GIRLS) {
+      const bpo = state.ballsPerOver || 6;
+      const girlsOverDoneByBalls = state.balls >= bpo;
+      const girlsOverDoneByWickets = girlsWickets >= 2;
+
+      if (girlsOverDoneByBalls || girlsOverDoneByWickets) {
+        state = applyGirlsPhaseTransition(state, {
+          forceConsume: girlsOverDoneByWickets && state.balls < bpo,
+        });
+      }
+    }
+
+    if (!state.awaiting) {
+      state.awaiting = buildMissingBatterAwaiting(state);
+    }
+    state.awaitingBowler = state.awaiting ? false : computeAwaitingBowler(state);
   }
 
+  state.outBatterIds = Array.from(outSet);
   return state;
 }
 
@@ -239,6 +369,10 @@ function buildReplayBase(match, state) {
 
   return {
     inningsNo,
+    girlsOverEnabled: !!match?.girlsOverEnabled,
+    phase:
+      state?.phase || start?.phase || girlsPhaseForMatch(match),
+    girlsPhaseBallsConsumed: Number(state?.girlsPhaseBallsConsumed || 0),
     battingTeamId: state?.battingTeamId ?? match?.innings?.battingTeamId ?? null,
     bowlingTeamId: state?.bowlingTeamId ?? match?.innings?.bowlingTeamId ?? null,
     strikerId: start?.strikerId ?? state?.strikerId ?? null,
@@ -256,7 +390,7 @@ function buildReplayBase(match, state) {
     bowlerSetAtBall: Number.isInteger(start?.bowlerSetAtBall)
       ? start.bowlerSetAtBall
       : 0,
-    outBatterIds: Array.isArray(state?.outBatterIds) ? state.outBatterIds : [],
+    outBatterIds: [],
     lastOverBowlerId: state?.lastOverBowlerId ?? null,
   };
 }
@@ -274,11 +408,14 @@ function toInningsSummary(state) {
   };
 }
 
-function toInningsBreakState(summary) {
+function toInningsBreakState(summary, match) {
   const balls = Number(summary?.balls || 0);
   const bpo = Number(summary?.ballsPerOver || 0);
   return {
     inningsNo: 1,
+    girlsOverEnabled: !!match?.girlsOverEnabled,
+    phase: PHASE_BOYS,
+    girlsPhaseBallsConsumed: 0,
     battingTeamId: summary?.battingTeamId ?? null,
     bowlingTeamId: summary?.bowlingTeamId ?? null,
     strikerId: null,
@@ -317,14 +454,94 @@ function toInningsOneConfig(match, innings1Summary) {
       ? prev.bowlingPlayerIds
       : [];
 
+  const battingMalePlayerIds = Array.isArray(prev.bowlingMalePlayerIds)
+    ? prev.bowlingMalePlayerIds
+    : battingPlayerIds;
+  const battingFemalePlayerIds = Array.isArray(prev.bowlingFemalePlayerIds)
+    ? prev.bowlingFemalePlayerIds
+    : [];
+  const bowlingMalePlayerIds = Array.isArray(prev.battingMalePlayerIds)
+    ? prev.battingMalePlayerIds
+    : bowlingPlayerIds;
+  const bowlingFemalePlayerIds = Array.isArray(prev.battingFemalePlayerIds)
+    ? prev.battingFemalePlayerIds
+    : [];
+
   return {
     current: 1,
     battingTeamId,
     bowlingTeamId,
     battingPlayerIds,
     bowlingPlayerIds,
+    battingMalePlayerIds,
+    battingFemalePlayerIds,
+    bowlingMalePlayerIds,
+    bowlingFemalePlayerIds,
     starts: prev.starts || {},
   };
+}
+
+function validateCurrentPlayersForPhase(match, state) {
+  const phase = state.phase || girlsPhaseForMatch(match);
+  const eligibleBatters = eligibleBattersForPhase(match, phase);
+  const eligibleBowlers = eligibleBowlersForPhase(match, phase);
+
+  const strikerId = state.strikerId ? String(state.strikerId) : "";
+  const nonStrikerId = state.nonStrikerId ? String(state.nonStrikerId) : "";
+  const bowlerId = state.bowlerId ? String(state.bowlerId) : "";
+
+  if (!strikerId) {
+    return {
+      ok: false,
+      message: "Select striker first",
+    };
+  }
+
+  if (phase === PHASE_BOYS && !nonStrikerId) {
+    return {
+      ok: false,
+      message: "Select non-striker first",
+    };
+  }
+
+  if (!eligibleBatters.includes(strikerId)) {
+    return {
+      ok: false,
+      message:
+        phase === PHASE_GIRLS
+          ? "Girls phase allows only girls to bat"
+          : "Boys phase allows only boys to bat",
+    };
+  }
+
+  if (nonStrikerId && !eligibleBatters.includes(nonStrikerId)) {
+    return {
+      ok: false,
+      message:
+        phase === PHASE_GIRLS
+          ? "Girls phase allows only girls to bat"
+          : "Boys phase allows only boys to bat",
+    };
+  }
+
+  if (!bowlerId) {
+    return {
+      ok: false,
+      message: "Select bowler first",
+    };
+  }
+
+  if (!eligibleBowlers.includes(bowlerId)) {
+    return {
+      ok: false,
+      message:
+        phase === PHASE_GIRLS
+          ? "Girls phase allows only girls to bowl"
+          : "Boys phase allows only boys to bowl",
+    };
+  }
+
+  return { ok: true, phase, strikerId, nonStrikerId, bowlerId };
 }
 
 export async function getDeliveries(req, res) {
@@ -379,7 +596,6 @@ export async function postBall(req, res) {
     });
   }
 
-  // sanity
   if (state.strikerId && !isObjectIdStr(state.strikerId)) {
     return res
       .status(500)
@@ -396,6 +612,13 @@ export async function postBall(req, res) {
       .json({ ok: false, message: "Bad state: bowlerId invalid" });
   }
 
+  const phaseValidation = validateCurrentPlayersForPhase(match, state);
+  if (!phaseValidation.ok) {
+    return res.status(400).json({ ok: false, message: phaseValidation.message });
+  }
+
+  const phase = phaseValidation.phase;
+
   const payload = req.body || {};
 
   const extrasType = payload.extras?.type || "NONE";
@@ -407,7 +630,6 @@ export async function postBall(req, res) {
 
   const wicket = payload.wicket ?? null;
 
-  // validation
   if (!EXTRAS.includes(extrasType))
     return res.status(400).json({ ok: false, message: "extras.type invalid" });
 
@@ -430,7 +652,6 @@ export async function postBall(req, res) {
   if (!Number.isInteger(extraRuns) || extraRuns < 0)
     return res.status(400).json({ ok: false, message: "extras.runs invalid" });
 
-  // wide/no-ball must have base 1
   if (extrasType === "WIDE" || extrasType === "NOBALL") {
     if (base !== 1)
       return res
@@ -444,13 +665,11 @@ export async function postBall(req, res) {
       });
   }
 
-  // wide can't have bat runs
   if (extrasType === "WIDE" && runsOffBat !== 0)
     return res
       .status(400)
       .json({ ok: false, message: "runsOffBat must be 0 for WIDE" });
 
-  // boundary rule: keep extraRuns 0 when bat is 4/6
   if ((runsOffBat === 4 || runsOffBat === 6) && extraRuns !== 0) {
     return res.status(400).json({
       ok: false,
@@ -459,10 +678,8 @@ export async function postBall(req, res) {
     });
   }
 
-  // compute over-end for this ball (if legal)
   const legal = isLegalBall(extrasType);
 
-  // wicket
   let wicketDoc = null;
   if (wicket !== null) {
     if (!WICKETS.includes(wicket.kind)) {
@@ -513,7 +730,12 @@ export async function postBall(req, res) {
         creditedToBowler: false,
       };
     } else {
-      // striker is out (softball: bowler credited only for bowled/caught/stumped)
+      if (!state.strikerId) {
+        return res
+          .status(400)
+          .json({ ok: false, message: "No striker available for wicket" });
+      }
+
       wicketDoc = {
         kind: wicket.kind,
         outBatterId: state.strikerId,
@@ -524,7 +746,6 @@ export async function postBall(req, res) {
     }
   }
 
-  // seq
   const last = await getLastDelivery(matchId, state.inningsNo);
   const nextSeq = last ? last.seq + 1 : 1;
 
@@ -532,6 +753,7 @@ export async function postBall(req, res) {
     kind: "BALL",
     matchId: new ObjectId(matchId),
     inningsNo: state.inningsNo,
+    phase,
     seq: nextSeq,
 
     strikerId: state.strikerId,
@@ -549,16 +771,15 @@ export async function postBall(req, res) {
 
   const saved = await insertDelivery(deliveryDoc);
 
-  // recompute state from records (BALL + events)
   const records = await listDeliveries(matchId, state.inningsNo);
   let newState = replayState(buildReplayBase(match, state), records);
   newState = withLiveMetrics(match, newState, records);
+  newState = ensureLastOverBowlerForConsumedGirlsOver(newState, records);
 
-  // ---- innings/match end checks ----
   const limitBalls = maxLegalBalls(match);
-  const batters = battingCountFromMatch(match);
-
-  const allOut = batters > 0 && newState.wickets >= batters - 1;
+  const maleIds = battingMalePlayerIds(match);
+  const maleWickets = countMaleWickets(records, maleIds);
+  const allOut = maleIds.length > 0 && maleWickets >= maleIds.length - 1;
   const ballsDone = limitBalls > 0 && newState.balls >= limitBalls;
   const targetReached =
     newState.inningsNo === 2 &&
@@ -579,7 +800,6 @@ export async function postBall(req, res) {
     const afterSummary = await pushInningsSummary(matchId, toInningsSummary(newState));
 
     if (newState.inningsNo === 1) {
-      // innings 1 -> break
       let breakState = {
         ...newState,
         strikerId: null,
@@ -608,7 +828,6 @@ export async function postBall(req, res) {
         .json({ ok: true, data: { match: updatedMatch, delivery: saved } });
     }
 
-    // innings 2 -> completed
     const summaries = afterSummary.inningsSummaries || [];
     const i1 = summaries.find((s) => s.inningsNo === 1);
     const innings1Runs = i1 ? Number(i1.runs) : null;
@@ -617,7 +836,7 @@ export async function postBall(req, res) {
       innings1Runs == null
         ? null
         : withResultSummary(
-          computeResult(match, innings1Runs, newState),
+          computeResult(match, innings1Runs, newState, records),
           completionReason,
         );
 
@@ -641,9 +860,14 @@ export async function postBall(req, res) {
       .json({ ok: true, data: { match: updatedMatch, delivery: saved } });
   }
 
-  // normal flow
   const updatedMatch = await updateMatch(matchId, { currentState: newState });
   emitMatchUpdate(updatedMatch);
+  emitTournamentUpdated(match.tournamentId, {
+    changed: "ballScored",
+    matchId: String(updatedMatch._id),
+    status: updatedMatch.status,
+  });
+
   return res
     .status(201)
     .json({ ok: true, data: { match: updatedMatch, delivery: saved } });
@@ -684,12 +908,12 @@ export async function postUndo(req, res) {
   const records = await listDeliveries(matchId, state.inningsNo);
   let newState = replayState(buildReplayBase(match, state), records);
   newState = withLiveMetrics(match, newState, records);
+  newState = ensureLastOverBowlerForConsumedGirlsOver(newState, records);
 
-  // recompute ended flags
   const limitBalls = maxLegalBalls(match);
-  const batters = battingCountFromMatch(match);
-
-  const allOut = batters > 0 && newState.wickets >= batters - 1;
+  const maleIds = battingMalePlayerIds(match);
+  const maleWickets = countMaleWickets(records, maleIds);
+  const allOut = maleIds.length > 0 && maleWickets >= maleIds.length - 1;
   const ballsDone = limitBalls > 0 && newState.balls >= limitBalls;
   const targetReached =
     newState.inningsNo === 2 &&
@@ -703,10 +927,8 @@ export async function postUndo(req, res) {
     targetReached,
   });
 
-  // Decide status
   if (newState.inningsNo === 1) {
     if (inningsEnded) {
-      // still break
       await pushInningsSummary(matchId, toInningsSummary(newState));
       let breakState = {
         ...newState,
@@ -731,7 +953,6 @@ export async function postUndo(req, res) {
       return res.json({ ok: true, data: { removed, match: updated } });
     }
 
-    // back to live -> remove innings 1 summary if it exists
     await removeInningsSummary(matchId, 1);
     const updated = await setMatchStatusAndState(matchId, {
       status: "LIVE",
@@ -749,7 +970,6 @@ export async function postUndo(req, res) {
     return res.json({ ok: true, data: { removed, match: updated } });
   }
 
-  // innings 2
   if (records.length === 0) {
     await removeInningsSummary(matchId, 2);
     const summaries = match.inningsSummaries || [];
@@ -771,7 +991,7 @@ export async function postUndo(req, res) {
       return res.json({ ok: true, data: { removed, match: updated } });
     }
 
-    let breakState = toInningsBreakState(i1);
+    let breakState = toInningsBreakState(i1, match);
     breakState = withLiveMetrics(match, breakState, records);
     const inningsOne = toInningsOneConfig(match, i1);
     const updated = await setMatchStatusAndState(matchId, {
@@ -800,7 +1020,7 @@ export async function postUndo(req, res) {
       innings1Runs == null
         ? null
         : withResultSummary(
-          computeResult(match, innings1Runs, newState),
+          computeResult(match, innings1Runs, newState, records),
           completionReason,
         );
 
@@ -820,7 +1040,6 @@ export async function postUndo(req, res) {
     return res.json({ ok: true, data: { removed, match: updated } });
   }
 
-  // back to live -> clear summary 2 + clear result
   await removeInningsSummary(matchId, 2);
   const updated = await setMatchStatusAndState(matchId, {
     status: "LIVE",

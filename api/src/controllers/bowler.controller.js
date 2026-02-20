@@ -1,8 +1,12 @@
 import { ObjectId } from "mongodb";
 import { getMatch, updateMatch } from "../repos/matchById.repo.js";
 import { insertDelivery, listDeliveries, nextSeq } from "../repos/deliveries.repo.js";
-import { emitMatchUpdate } from "../socket.js";
+import { emitMatchUpdate, emitTournamentUpdated } from "../socket.js";
 import { computeLiveStateMetrics } from "../stats/liveState.service.js";
+import {
+  eligibleBowlersForPhase,
+  PHASE_BOYS,
+} from "../utils/girlsOver.js";
 
 function isObjectIdStr(x) {
   return typeof x === "string" && ObjectId.isValid(x);
@@ -60,10 +64,22 @@ export async function postSetBowler(req, res) {
   }
 
   const bowlingIds = match.innings?.bowlingPlayerIds || [];
-  if (!bowlingIds.includes(bowlerId)) {
+  if (!bowlingIds.map((id) => String(id)).includes(String(bowlerId))) {
     return res
       .status(400)
       .json({ ok: false, message: "bowlerId not in bowlingPlayerIds" });
+  }
+
+  const phase = state.phase || PHASE_BOYS;
+  const phaseEligible = eligibleBowlersForPhase(match, phase);
+  if (!phaseEligible.includes(String(bowlerId))) {
+    return res.status(400).json({
+      ok: false,
+      message:
+        phase === "GIRLS"
+          ? "Only girls can bowl in GIRLS phase"
+          : "Only boys can bowl in BOYS phase",
+    });
   }
 
   if (bowlerId === state.bowlerId) {
@@ -95,6 +111,7 @@ export async function postSetBowler(req, res) {
     kind: "SET_BOWLER",
     matchId: new ObjectId(matchId),
     inningsNo: state.inningsNo,
+    phase,
     seq,
     bowlerId,
     setAtBall: balls,
@@ -114,5 +131,10 @@ export async function postSetBowler(req, res) {
   const updated = await updateMatch(matchId, { currentState: mergedState });
 
   emitMatchUpdate(updated);
+  emitTournamentUpdated(match.tournamentId, {
+    changed: "setBowler",
+    matchId: String(updated._id),
+    status: updated.status,
+  });
   return res.json({ ok: true, data: updated });
 }

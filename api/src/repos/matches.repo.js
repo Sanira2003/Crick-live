@@ -20,6 +20,7 @@ export async function createMatch({
   overs,
   ballsPerOver,
   allowLbw = false,
+  girlsOverEnabled = false,
 }) {
   const db = await getDb();
 
@@ -30,6 +31,7 @@ export async function createMatch({
     overs,
     ballsPerOver,
     allowLbw: !!allowLbw,
+    girlsOverEnabled: !!girlsOverEnabled,
     status: "UPCOMING",
     createdAt: new Date(),
   };
